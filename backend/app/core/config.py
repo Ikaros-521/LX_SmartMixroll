@@ -1,0 +1,116 @@
+"""应用配置。
+
+所有可调参数集中在此。优先读环境变量，便于启动脚本或 .env 覆盖。
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import List, Optional
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/ 根目录（本文件在 backend/app/core/ 下，往上两级）
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+# 项目根目录（monorepo 根）
+PROJECT_ROOT = BACKEND_DIR.parent
+
+
+class Settings(BaseSettings):
+    """全局配置。可通过 .env 文件或环境变量覆盖。"""
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # ---- 基础 ----
+    APP_NAME: str = "LX_SmartMixroll"
+    DEBUG: bool = True
+    API_V1_PREFIX: str = "/api/v1"
+    # 前端开发服务器地址，用于 CORS
+    FRONTEND_ORIGIN: str = "http://localhost:5173"
+
+    # ---- 数据库 ----
+    # SQLite 文件路径，相对 backend/ 解析
+    DATABASE_PATH: str = "data/app.db"
+
+    # ---- 媒体存储 ----
+    # 媒体根目录，相对 backend/ 解析；可改成绝对路径指向 F 盘大目录
+    MEDIA_ROOT: str = "data"
+
+    # ---- FFmpeg ----
+    FFMPEG_BIN: str = "ffmpeg"
+    FFPROBE_BIN: str = "ffprobe"
+
+    # ---- 任务并发 ----
+    # 同时运行的合成/拼接任务上限，防止 CPU 打满
+    MAX_RENDER_CONCURRENCY: int = 2
+    # 同时运行的爬取任务上限
+    MAX_CRAWL_CONCURRENCY: int = 3
+
+    # ---- 音乐源 ----
+    # NeteaseCloudMusicApi 本地 Node 服务地址
+    NETEASE_API_BASE: str = "http://localhost:3000"
+    NETEASE_API_ENABLED: bool = True
+    # yt-dlp 兜底
+    YTDLP_ENABLED: bool = True
+    # 本地导入始终可用
+    LOCAL_IMPORT_ENABLED: bool = True
+
+    # ---- 壁纸源 ----
+    PEXELS_API_KEY: Optional[str] = None
+    PIXABAY_API_KEY: Optional[str] = None
+
+    # ---- 渲染默认参数 ----
+    DEFAULT_VIDEO_BITRATE: str = "4500k"
+    DEFAULT_PRESET: str = "medium"
+    DEFAULT_FPS: int = 30
+
+    # ---- 便捷派生属性 ----
+    @property
+    def db_url(self) -> str:
+        db_path = (BACKEND_DIR / self.DATABASE_PATH).resolve()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # aiosqlite 异步驱动
+        return f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    @property
+    def sync_db_url(self) -> str:
+        """Alembic 迁移用的同步 URL。"""
+        db_path = (BACKEND_DIR / self.DATABASE_PATH).resolve()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{db_path.as_posix()}"
+
+    @property
+    def media_dir(self) -> Path:
+        p = Path(self.MEDIA_ROOT)
+        if not p.is_absolute():
+            p = BACKEND_DIR / p
+        p = p.resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def cors_origins(self) -> List[str]:
+        return [self.FRONTEND_ORIGIN, "http://127.0.0.1:5173"]
+
+    @field_validator("MEDIA_ROOT", "DATABASE_PATH")
+    @classmethod
+    def _non_empty(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("路径不能为空")
+        return v
+
+
+settings = Settings()
+
+
+def media_subdir(name: str) -> Path:
+    """返回 media_dir 下的子目录，确保存在。"""
+    p = settings.media_dir / name
+    p.mkdir(parents=True, exist_ok=True)
+    return p

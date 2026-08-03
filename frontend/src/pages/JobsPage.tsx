@@ -1,0 +1,109 @@
+import { useEffect, useState } from 'react';
+import { Button, Popconfirm, Space, Table, Tag, Typography } from 'antd';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { jobsApi } from '@/api/jobs';
+import { JOB_TYPE_LABEL, STATUS_COLOR, STATUS_LABEL } from '@/api/client';
+import { useJobsStore } from '@/stores/jobsStore';
+import dayjs from 'dayjs';
+import type { Job } from '@/types';
+
+export default function JobsPage() {
+  const qc = useQueryClient();
+  const [page, setPage] = useState(1);
+  const jobs = useJobsStore((s) => s.jobs);
+  const applyEvent = useJobsStore((s) => s.applyEvent);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['jobs', page],
+    queryFn: () => jobsApi.list({ page, page_size: 20 }),
+    // 运行中任务每 2s 刷新一次（SSE 兜底）
+    refetchInterval: (q) => {
+      const hasRunning = (q.state.data?.items ?? []).some(
+        (j) => j.status === 'running' || j.status === 'pending'
+      );
+      return hasRunning ? 2000 : false;
+    },
+  });
+
+  // 列表数据同步进 store，让 SSE 能基于现有 type 更新
+  useEffect(() => {
+    if (data?.items) {
+      // 仅初始化 type 信息，progress/status 以 SSE 为准
+      useJobsStore.getState().syncFromList(data.items);
+    }
+  }, [data]);
+
+  const cancelMut = async (id: string) => {
+    await jobsApi.cancel(id);
+    qc.invalidateQueries({ queryKey: ['jobs'] });
+  };
+
+  const merged = (data?.items ?? []).map((j) => {
+    const live = jobs[j.id];
+    if (!live) return j;
+    return {
+      ...j,
+      status: (live.status as Job['status']) ?? j.status,
+      progress: live.progress ?? j.progress,
+      message: live.message ?? j.message,
+    };
+  });
+
+  return (
+    <div>
+      <Space className="page-toolbar">
+        <Typography.Text type="secondary">
+          所有异步任务（爬取 / 合成 / 混排）的执行记录。运行中任务通过 SSE 实时刷新进度。
+        </Typography.Text>
+      </Space>
+
+      <Table<Job>
+        rowKey="id"
+        loading={isLoading}
+        dataSource={merged}
+        pagination={{
+          current: page, pageSize: 20, total: data?.total ?? 0,
+          onChange: setPage, showTotal: (t) => `共 ${t} 条`,
+        }}
+        columns={[
+          {
+            title: '类型', dataIndex: 'type', width: 110, render: (v) =>
+              JOB_TYPE_LABEL[v] ?? v,
+          },
+          {
+            title: '状态', dataIndex: 'status', width: 100, render: (v) =>
+              <Tag color={STATUS_COLOR[v]}>{STATUS_LABEL[v] ?? v}</Tag>,
+          },
+          {
+            title: '进度', width: 160, render: (_, r) =>
+              r.status === 'running' || r.status === 'pending' ? (
+                <Typography.Text>
+                  {Math.round((r.progress ?? 0) * 100)}% {r.message ?? ''}
+                </Typography.Text>
+              ) : (
+                <Typography.Text type="secondary">{r.message ?? '-'}</Typography.Text>
+              ),
+          },
+          {
+            title: '创建时间', dataIndex: 'created_at', width: 170, render: (v) =>
+              v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
+          },
+          {
+            title: '完成时间', dataIndex: 'finished_at', width: 170, render: (v) =>
+              v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
+          },
+          {
+            title: '操作', width: 100, render: (_, r) =>
+              r.status === 'running' || r.status === 'pending' ? (
+                <Popconfirm title="取消该任务？" onConfirm={() => cancelMut(r.id)}>
+                  <Button type="link" danger size="small">取消</Button>
+                </Popconfirm>
+              ) : (
+                <Typography.Text type="secondary">-</Typography.Text>
+              ),
+          },
+        ]}
+      />
+    </div>
+  );
+}

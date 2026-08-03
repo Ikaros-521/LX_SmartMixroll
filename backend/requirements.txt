@@ -1,0 +1,21 @@
+# LX_SmartMixroll 后端依赖
+# Web 框架
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+# 配置
+pydantic==2.10.4
+pydantic-settings==2.7.1
+# 数据库（异步）
+SQLAlchemy==2.0.36
+aiosqlite==0.20.0
+alembic==1.14.0
+# HTTP 客户端（爬虫）
+httpx==0.28.1
+# 模板
+Jinja2==3.1.5
+# 音频/视频（阶段1+）
+pydub==0.25.1
+# librosa（高潮检测，阶段4）— numpy/scipy 较重，按需安装
+# librosa==0.10.2.post1
+# 视频下载兜底（阶段1+）
+yt-dlp==2024.12.13

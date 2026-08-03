@@ -1,0 +1,30 @@
+import { api } from './client';
+import type { Page, Wallpaper } from '@/types';
+
+export interface WallpaperListParams {
+  keyword?: string;
+  source?: string;
+  theme?: string;
+  status?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export const wallpapersApi = {
+  list: (params: WallpaperListParams = {}) =>
+    api.get<Page<Wallpaper>>('/wallpapers', { params }).then((r) => r.data),
+
+  get: (id: string) => api.get<Wallpaper>(`/wallpapers/${id}`).then((r) => r.data),
+
+  remove: (id: string) => api.delete(`/wallpapers/${id}`).then((r) => r.data),
+
+  search: (keyword: string, source = 'pexels', limit = 20, theme?: string) =>
+    api
+      .post<{ job_id: string; ok: boolean }>('/wallpapers/search', {
+        keyword,
+        source,
+        limit,
+        theme,
+      })
+      .then((r) => r.data),
+};

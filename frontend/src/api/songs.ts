@@ -1,0 +1,44 @@
+import { api } from './client';
+import type { Page, Song } from '@/types';
+
+export interface SongListParams {
+  keyword?: string;
+  source?: string;
+  artist?: string;
+  style?: string;
+  theme?: string;
+  status?: string;
+  order_by?: string;
+  desc?: boolean;
+  page?: number;
+  page_size?: number;
+}
+
+export const songsApi = {
+  list: (params: SongListParams = {}) =>
+    api.get<Page<Song>>('/songs', { params }).then((r) => r.data),
+
+  get: (id: string) => api.get<Song>(`/songs/${id}`).then((r) => r.data),
+
+  update: (id: string, data: Partial<Song>) =>
+    api.patch<Song>(`/songs/${id}`, data).then((r) => r.data),
+
+  remove: (id: string) => api.delete(`/songs/${id}`).then((r) => r.data),
+
+  search: (keyword: string, source = 'netease', limit = 20) =>
+    api
+      .post<{ job_id: string; ok: boolean }>('/songs/search', {
+        keyword,
+        source,
+        limit,
+      })
+      .then((r) => r.data),
+
+  importLocal: (data: {
+    file_path: string;
+    title?: string;
+    artist?: string;
+    style?: string;
+    theme?: string;
+  }) => api.post<Song>('/songs/import-local', data).then((r) => r.data),
+};
