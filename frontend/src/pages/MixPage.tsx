@@ -16,8 +16,9 @@ import {
 } from 'antd';
 import { DownloadOutlined, PlayCircleOutlined, EyeOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { mixApi, type PreviewResult } from '@/api/mix';
+import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
 import { useJobsStore } from '@/stores/jobsStore';
+import SortableClipList from '@/components/SortableClipList';
 import type { MixProject, MixRule } from '@/types';
 
 function mediaUrl(path: string | null | undefined): string | null {
@@ -98,7 +99,33 @@ export default function MixPage() {
 
   const previewMut = useMutation({
     mutationFn: (id: string) => mixApi.previewProject(id),
-    onSuccess: (res) => setPreviewData(res),
+    onSuccess: (res, pid) => {
+      setPreviewData(res);
+      setPreviewPid(pid);
+      setEditableItems(res.items);
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const [previewPid, setPreviewPid] = useState<string | null>(null);
+  const [editableItems, setEditableItems] = useState<PreviewItem[] | null>(null);
+
+  const saveOrderMut = useMutation({
+    mutationFn: ({ pid, items, currentRule }: {
+      pid: string; items: PreviewItem[]; currentRule: any;
+    }) => {
+      // 把拖拽顺序作为 custom_order + sort=custom 写进规则
+      const newRule = {
+        ...currentRule,
+        sort: 'custom',
+        custom_order: items.map((it) => it.clip_id),
+      };
+      return mixApi.update(pid, { rule: newRule });
+    },
+    onSuccess: () => {
+      message.success('顺序已保存，下次生成将按此顺序');
+      qc.invalidateQueries({ queryKey: ['mix'] });
+    },
     onError: (e: Error) => message.error(e.message),
   });
 
@@ -246,13 +273,39 @@ export default function MixPage() {
         </Form>
       </Modal>
 
-      {/* 选片预览 */}
+      {/* 选片预览（可拖拽排序） */}
       <Modal
-        title={`选片预览 - ${previewData?.count ?? 0} 个片段`}
+        title={`选片预览 - ${previewData?.count ?? 0} 个片段（可拖拽调整顺序）`}
         open={!!previewData}
-        onCancel={() => setPreviewData(null)}
-        footer={null}
-        width={640}
+        onCancel={() => { setPreviewData(null); setEditableItems(null); }}
+        width={680}
+        footer={
+          previewData && editableItems && editableItems.length > 0 ? [
+            <Typography.Text key="hint" type="secondary" style={{ fontSize: 12 }}>
+              拖拽 ⠿ 调整顺序，保存后下次生成将按此顺序
+            </Typography.Text>,
+            <Button key="cancel" onClick={() => { setPreviewData(null); setEditableItems(null); }}>
+              关闭
+            </Button>,
+            <Button
+              key="save" type="primary"
+              loading={saveOrderMut.isPending}
+              disabled={!previewPid}
+              onClick={() => {
+                if (!previewPid) return;
+                // 找到当前项目的规则
+                const proj = data?.items.find((p) => p.id === previewPid);
+                saveOrderMut.mutate({
+                  pid: previewPid,
+                  items: editableItems,
+                  currentRule: proj?.rule ?? {},
+                });
+              }}
+            >
+              保存顺序
+            </Button>,
+          ] : null
+        }
       >
         {previewData && (
           <>
@@ -266,28 +319,12 @@ export default function MixPage() {
               <Typography.Text type="secondary">
                 没有匹配的已就绪片段。请先在「曲库」导入歌曲并在「片段」合成（宽高比需一致）。
               </Typography.Text>
-            ) : (
-              <Table
-                rowKey="clip_id"
-                size="small"
-                dataSource={previewData.items}
-                pagination={false}
-                scroll={{ y: 320 }}
-                columns={[
-                  { title: '#', dataIndex: 'order', width: 40 },
-                  { title: '歌曲', dataIndex: 'title', ellipsis: true },
-                  { title: '歌手', dataIndex: 'artist', width: 120, render: (v) => v ?? '-' },
-                  {
-                    title: '时长', dataIndex: 'duration', width: 70,
-                    render: (v) => fmtDur(v),
-                  },
-                  {
-                    title: '转场', dataIndex: 'transition', width: 80, render: (v) =>
-                      v === 'none' ? <Tag>-</Tag> : <Tag color="blue">{v}</Tag>,
-                  },
-                ]}
+            ) : editableItems ? (
+              <SortableClipList
+                items={editableItems}
+                onChange={setEditableItems}
               />
-            )}
+            ) : null}
           </>
         )}
       </Modal>

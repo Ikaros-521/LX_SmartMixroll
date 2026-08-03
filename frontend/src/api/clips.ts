@@ -27,4 +27,20 @@ export const clipsApi = {
     api
       .post<{ job_id: string; clip_id: string; ok: boolean }>('/clips/render', data)
       .then((r) => r.data),
+
+  renderBatch: (data: {
+    song_ids: string[];
+    ratio: '16:9' | '9:16';
+    mode: 'full' | 'high_chorus';
+    skip_existing?: boolean;
+  }) =>
+    api
+      .post<{
+        created: { song_id: string; clip_id: string; job_id: string }[];
+        skipped: { song_id: string; reason: string; clip_id?: string }[];
+        job_ids: string[];
+        total: number;
+        ok: boolean;
+      }>('/clips/render-batch', data)
+      .then((r) => r.data),
 };

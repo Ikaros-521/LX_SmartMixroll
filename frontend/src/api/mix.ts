@@ -36,6 +36,9 @@ export const mixApi = {
   create: (data: { name: string; ratio: '16:9' | '9:16'; rule: MixRule }) =>
     api.post<MixProject>('/mix', data).then((r) => r.data),
 
+  update: (id: string, data: { name?: string; rule?: Partial<MixRule> }) =>
+    api.patch<MixProject>(`/mix/${id}`, data).then((r) => r.data),
+
   remove: (id: string) => api.delete(`/mix/${id}`).then((r) => r.data),
 
   render: (id: string) =>

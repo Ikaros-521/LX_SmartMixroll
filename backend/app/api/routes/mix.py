@@ -178,6 +178,28 @@ async def preview_project(pid: str) -> dict:
     }
 
 
+@router.patch("/{pid}")
+async def update_project(
+    pid: str, body: dict, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """更新项目（名称 / 规则）。
+
+    body:
+      - name (可选)
+      - rule (可选): 完整 rule 字典
+    """
+    p = await session.get(MixProject, pid)
+    if not p:
+        raise HTTPException(404, "项目不存在")
+    if "name" in body and body["name"]:
+        p.name = body["name"]
+    if "rule" in body and body["rule"]:
+        p.rule_json = json.dumps(body["rule"], ensure_ascii=False)
+    await session.commit()
+    await session.refresh(p)
+    return _serialize(p, include_items=True)
+
+
 @router.patch("/{pid}/items")
 async def reorder_items(
     pid: str, items: list[dict], session: AsyncSession = Depends(DbSession)

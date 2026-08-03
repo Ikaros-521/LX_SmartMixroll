@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Button,
+  Form,
   Input,
   Modal,
   Popconfirm,
@@ -13,6 +14,7 @@ import {
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
+import { clipsApi } from '@/api/clips';
 import type { Song } from '@/types';
 
 export default function SongsPage() {
@@ -32,6 +34,11 @@ export default function SongsPage() {
   const [importTitle, setImportTitle] = useState('');
   const [importArtist, setImportArtist] = useState('');
   const [importLrc, setImportLrc] = useState('');
+
+  // 批量合成弹窗
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchForm] = Form.useForm();
+  const [selectedSongIds, setSelectedSongIds] = useState<string[]>([]);
 
   const { data, isLoading } = useQuery({
     queryKey: ['songs', filters, page],
@@ -73,6 +80,27 @@ export default function SongsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['songs'] }),
   });
 
+  const batchRenderMut = useMutation({
+    mutationFn: (v: { ratio: '16:9' | '9:16'; mode: 'full' | 'high_chorus' }) =>
+      clipsApi.renderBatch({
+        song_ids: selectedSongIds,
+        ratio: v.ratio,
+        mode: v.mode,
+        skip_existing: true,
+      }),
+    onSuccess: (res) => {
+      message.success(
+        `已提交 ${res.total} 个合成任务` +
+          (res.skipped.length ? `，跳过 ${res.skipped.length} 个（已存在或未就绪）` : '')
+      );
+      setBatchOpen(false);
+      setSelectedSongIds([]);
+      batchForm.resetFields();
+      qc.invalidateQueries({ queryKey: ['clips'] });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const statusTag = (s: Song['status']) => {
     const map: Record<string, string> = { pending: 'default', ready: 'success', error: 'error' };
     return <Tag color={map[s]}>{s === 'ready' ? '就绪' : s === 'pending' ? '待下载' : '错误'}</Tag>;
@@ -102,12 +130,22 @@ export default function SongsPage() {
           搜索/爬取
         </Button>
         <Button onClick={() => setImportOpen(true)}>导入本地</Button>
+        <Button
+          disabled={selectedSongIds.length === 0}
+          onClick={() => setBatchOpen(true)}
+        >
+          批量合成{selectedSongIds.length > 0 && ` (${selectedSongIds.length})`}
+        </Button>
       </Space>
 
       <Table<Song>
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items}
+        rowSelection={{
+          selectedRowKeys: selectedSongIds,
+          onChange: (keys) => setSelectedSongIds(keys as string[]),
+        }}
         pagination={{
           current: page,
           pageSize: 20,
@@ -226,6 +264,47 @@ export default function SongsPage() {
             ℹ️ 文件会被复制到 data/audio 统一管理。支持的格式：mp3/wav/flac/m4a/aac 等。
           </Typography.Text>
         </Space>
+      </Modal>
+
+      {/* 批量合成弹窗 */}
+      <Modal
+        title={`批量合成 ${selectedSongIds.length} 首`}
+        open={batchOpen}
+        onCancel={() => setBatchOpen(false)}
+        onOk={() => batchForm.submit()}
+        confirmLoading={batchRenderMut.isPending}
+        okText="提交批量合成"
+        destroyOnClose
+        width={480}
+      >
+        <Form
+          form={batchForm}
+          layout="vertical"
+          onFinish={(v) => batchRenderMut.mutate(v)}
+          initialValues={{ ratio: '16:9', mode: 'full' }}
+        >
+          <Typography.Paragraph>
+            将为选中的 <strong>{selectedSongIds.length}</strong> 首歌曲各生成一个视频片段，
+            后台按并发上限排队执行（可在「任务」页查看进度）。
+          </Typography.Paragraph>
+          <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+            <Form.Item name="ratio" label="宽高比" style={{ flex: 1 }}>
+              <Select options={[
+                { value: '16:9', label: '16:9 横屏 (1920×1080)' },
+                { value: '9:16', label: '9:16 竖屏 (1080×1920)' },
+              ]} />
+            </Form.Item>
+            <Form.Item name="mode" label="播放模式" style={{ flex: 1 }}>
+              <Select options={[
+                { value: 'full', label: '完整播放' },
+                { value: 'high_chorus', label: '截取高潮（自动检测）' },
+              ]} />
+            </Form.Item>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 已有同规格（宽高比+模式）就绪片段的歌曲会自动跳过。「截取高潮」会用能量峰值法自动定位副歌。
+          </Typography.Text>
+        </Form>
       </Modal>
     </div>
   );

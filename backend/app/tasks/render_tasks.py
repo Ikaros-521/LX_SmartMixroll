@@ -148,7 +148,21 @@ async def _do_render(
                 task_manager.update_progress(job_id, mapped, f"合成中 {int(p*100)}%")
             )
 
-    # 5. 合成
+    # 5. 高潮检测（high_chorus 模式且未指定区间时）
+    chorus_range = payload.get("chorus_range")
+    if mode == "high_chorus" and not chorus_range:
+        await task_manager.update_progress(job_id, 0.11, "检测高潮片段")
+        try:
+            from app.services.analyze import detect_chorus
+            chorus_range = await detect_chorus(audio_path)
+            logger.info("[render_clip %s] 检测到高潮区间: [%.1f, %.1f]",
+                        job_id, chorus_range[0], chorus_range[1])
+        except Exception as e:
+            logger.warning("高潮检测失败，回退完整播放: %s", e)
+            mode = "full"
+            chorus_range = None
+
+    # 6. 合成
     await task_manager.update_progress(job_id, 0.12, "开始合成")
     compose_input = ComposeInput(
         audio_path=audio_path,
@@ -159,7 +173,7 @@ async def _do_render(
         background_path=bg_path,
         ratio=ratio,
         mode=mode,
-        chorus_range=payload.get("chorus_range"),  # 可选
+        chorus_range=chorus_range,
     )
     res = await compose_clip(compose_input, out_path, on_progress=on_progress)
     if not res.success:

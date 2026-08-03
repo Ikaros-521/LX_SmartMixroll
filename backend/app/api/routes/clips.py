@@ -124,6 +124,99 @@ async def trigger_render(
     return {"job_id": job_id, "clip_id": clip.id, "ok": True}
 
 
+@router.post("/render-batch")
+async def trigger_render_batch(
+    body: dict, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """批量合成：为多首歌各创建一个片段并提交合成任务。
+
+    body:
+      - song_ids: 歌曲ID列表
+      - ratio: "16:9" / "9:16"（默认 16:9）
+      - mode: "full" / "high_chorus"（默认 full）
+      - skip_existing: 若该歌曲已有同 ratio+mode 的 ready 片段则跳过（默认 true）
+
+    返回 {created: [...], skipped: [...], job_ids: [...]}
+    """
+    from app.api.deps import get_default_template
+
+    song_ids: list[str] = body.get("song_ids") or []
+    ratio = body.get("ratio", "16:9")
+    mode = body.get("mode", "full")
+    skip_existing = body.get("skip_existing", True)
+
+    if not song_ids:
+        raise HTTPException(400, "song_ids 不能为空")
+    if ratio not in ("16:9", "9:16"):
+        raise HTTPException(400, "ratio 必须是 16:9 或 9:16")
+
+    t = await get_default_template(session)
+    template_id = t.id if t else None
+    if not template_id:
+        raise HTTPException(400, "无默认模板")
+
+    created: list[dict] = []
+    skipped: list[dict] = []
+    job_ids: list[str] = []
+
+    for sid in song_ids:
+        song = await session.get(Song, sid)
+        if not song:
+            skipped.append({"song_id": sid, "reason": "歌曲不存在"})
+            continue
+        if song.status != "ready":
+            skipped.append({"song_id": sid, "reason": f"歌曲未就绪({song.status})"})
+            continue
+
+        # 检查是否已存在
+        if skip_existing:
+            exist_q = select(Clip).where(
+                Clip.song_id == sid,
+                Clip.ratio == ratio,
+                Clip.mode == mode,
+                Clip.status == "ready",
+            ).limit(1)
+            existing = (await session.execute(exist_q)).scalar_one_or_none()
+            if existing:
+                skipped.append({
+                    "song_id": sid, "reason": "已有同规格片段",
+                    "clip_id": existing.id,
+                })
+                continue
+
+        clip = Clip(
+            song_id=sid,
+            template_id=template_id,
+            ratio=ratio,
+            mode=mode,
+            status="pending",
+        )
+        session.add(clip)
+        await session.commit()
+        await session.refresh(clip)
+
+        job_id = await task_manager.submit(
+            JOB_RENDER_CLIP,
+            {
+                "song_id": sid,
+                "template_id": template_id,
+                "clip_id": clip.id,
+                "ratio": ratio,
+                "mode": mode,
+            },
+        )
+        job_ids.append(job_id)
+        created.append({"song_id": sid, "clip_id": clip.id, "job_id": job_id})
+
+    return {
+        "created": created,
+        "skipped": skipped,
+        "job_ids": job_ids,
+        "total": len(created),
+        "ok": True,
+    }
+
+
 @router.delete("/{clip_id}", response_model=Ok)
 async def delete_clip(clip_id: str, session: AsyncSession = Depends(DbSession)) -> Ok:
     c = await session.get(Clip, clip_id)

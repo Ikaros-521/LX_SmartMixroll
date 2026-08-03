@@ -15,7 +15,9 @@ httpx==0.28.1
 Jinja2==3.1.5
 # 音频/视频（阶段1+）
 pydub==0.25.1
-# librosa（高潮检测，阶段4）— numpy/scipy 较重，按需安装
+# numpy（高潮检测的能量分析）
+numpy==2.2.6
+# librosa（更高级音频分析，可选；当前用纯 numpy 已够）
 # librosa==0.10.2.post1
 # 视频下载兜底（阶段1+）
 yt-dlp==2024.12.13
