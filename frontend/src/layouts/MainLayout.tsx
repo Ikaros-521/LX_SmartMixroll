@@ -7,6 +7,7 @@ import {
   AppstoreOutlined,
   PlaySquareOutlined,
   FundProjectionScreenOutlined,
+  ThunderboltOutlined,
   CloudSyncOutlined,
 } from '@ant-design/icons';
 import { JobIndicator } from '@/components/JobIndicator';
@@ -39,6 +40,11 @@ const menuItems = [
     key: '/mix',
     icon: <FundProjectionScreenOutlined />,
     label: <Link to="/mix">混排</Link>,
+  },
+  {
+    key: '/pipelines',
+    icon: <ThunderboltOutlined />,
+    label: <Link to="/pipelines">流水线</Link>,
   },
   {
     key: '/jobs',

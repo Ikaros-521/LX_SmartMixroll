@@ -20,6 +20,7 @@ export const JOB_TYPE_LABEL: Record<string, string> = {
   crawl_wallpaper: '爬取壁纸',
   render_clip: '合成片段',
   render_mix: '混排拼接',
+  pipeline: '流水线',
 };
 
 export const STATUS_LABEL: Record<string, string> = {

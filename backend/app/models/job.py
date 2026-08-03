@@ -19,6 +19,7 @@ JOB_CRAWL_SONG = "crawl_song"
 JOB_CRAWL_WALLPAPER = "crawl_wallpaper"
 JOB_RENDER_CLIP = "render_clip"
 JOB_RENDER_MIX = "render_mix"
+JOB_PIPELINE = "pipeline"
 
 # 状态
 STATUS_PENDING = "pending"
