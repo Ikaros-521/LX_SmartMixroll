@@ -15,6 +15,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
+import { useJobsStore } from '@/stores/jobsStore';
 import type { Song } from '@/types';
 
 export default function SongsPage() {
@@ -43,12 +44,21 @@ export default function SongsPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['songs', filters, page],
     queryFn: () => songsApi.list({ ...filters, page, page_size: 20 }),
+    // 有爬取/合成任务运行时定期刷新（让搜索下载的歌自动出现在列表）
+    refetchInterval: () => {
+      const jobs = useJobsStore.getState().jobs;
+      const hasActive = Object.values(jobs).some(
+        (j) => (j.type === 'crawl_song' || j.type === 'render_clip')
+          && (j.status === 'running' || j.status === 'pending')
+      );
+      return hasActive ? 3000 : false;
+    },
   });
 
   const searchMut = useMutation({
     mutationFn: () => songsApi.search(searchKw, searchSrc),
     onSuccess: (res) => {
-      message.success(`已提交爬取任务: ${res.job_id.slice(0, 8)}…`);
+      message.success(`已提交爬取任务: ${res.job_id.slice(0, 8)}…，下载完成后自动显示`);
       setSearchOpen(false);
       setSearchKw('');
     },
@@ -207,11 +217,13 @@ export default function SongsPage() {
             onChange={setSearchSrc}
             style={{ width: '100%' }}
             options={[
-              { value: 'netease', label: '网易云（推荐，含歌词）' },
-              { value: 'ytdlp', label: 'yt-dlp（兜底）' },
+              { value: 'netease', label: '网易云（在线搜索+下载，含歌词）' },
             ]}
           />
           <Tag color="warning">⚠️ 仅限个人使用，公开分发需版权授权</Tag>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 搜索后自动下载音频+歌词。部分歌曲可能因版权限制无法下载。
+          </Typography.Text>
         </Space>
       </Modal>
 
@@ -302,7 +314,12 @@ export default function SongsPage() {
             </Form.Item>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            ℹ️ 已有同规格（宽高比+模式）就绪片段的歌曲会自动跳过。「截取高潮」会用能量峰值法自动定位副歌。
+            ℹ️ 已有同规格（宽高比+模式）就绪片段的歌曲会自动跳过。
+          </Typography.Text>
+          <br />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            🎵 「截取高潮」检测模式由后端 .env 的 CHORUS_DETECT_MODE 决定
+            （energy=能量法 / llm=LLM 语义判断，需配 LLM_API_KEY）。
           </Typography.Text>
         </Form>
       </Modal>

@@ -1,46 +1,151 @@
-"""爬取任务处理函数。
-
-阶段 0 放骨架实现，阶段 1 接入真实 provider。
-"""
+"""爬取任务处理函数。"""
 from __future__ import annotations
 
+import json
 from typing import Any
 
+import sqlalchemy as sa
+
 from app.core.logging import get_logger
+from app.db.session import db_session
+from app.models import Song
 from app.tasks.task_manager import TaskManager, task_manager
 
 logger = get_logger(__name__)
 
 
 async def crawl_songs(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """批量爬取歌曲。
+    """批量爬取歌曲：搜索 + 下载（音频+歌词）。
 
     payload:
       - keyword: 搜索关键词
-      - source: 音乐源
+      - source: 音乐源（netease）
       - limit: 数量
-      - download: 是否同时下载音频+歌词（默认 True）
+      - download: 是否同时下载（默认 True）
     """
     keyword = payload.get("keyword", "")
     source = payload.get("source", "netease")
     limit = payload.get("limit", 20)
     download = payload.get("download", True)
 
-    # 阶段 0 占位：阶段 1 接 provider
-    logger.info(
-        "[crawl_songs %s] keyword=%s source=%s limit=%s download=%s",
-        job_id, keyword, source, limit, download,
-    )
+    from app.core.config import media_subdir
+    from app.services.providers import get_provider
 
-    # TODO 阶段1: 调用 app.services.providers 搜索入库，再逐首下载
-    await task_manager.update_progress(job_id, 0.5, "骨架实现：阶段 1 接入真实 provider")
+    provider = get_provider(source)
+    if provider is None:
+        return {
+            "keyword": keyword, "source": source,
+            "found": 0, "downloaded": 0,
+            "error": f"未知音乐源: {source}",
+        }
+
+    # 1. 搜索
+    await task_manager.update_progress(job_id, 0.05, f"搜索 '{keyword}'")
+    try:
+        metas = await provider.search(keyword, limit=limit)
+    except Exception as e:
+        logger.exception("搜索失败")
+        return {"keyword": keyword, "source": source, "found": 0, "downloaded": 0,
+                "error": f"搜索失败: {e}"}
+
+    if not metas:
+        return {"keyword": keyword, "source": source, "found": 0, "downloaded": 0,
+                "error": "未搜索到结果"}
+
+    await task_manager.update_progress(job_id, 0.1, f"搜索到 {len(metas)} 首，开始入库")
+
+    # 2. 入库（去重：同 source+source_id 不重复）
+    audio_dir = media_subdir("audio")
+    downloaded = 0
+    skipped = 0
+    failed = 0
+    new_song_ids: list[str] = []
+
+    for i, meta in enumerate(metas):
+        pct = 0.1 + (i / max(1, len(metas))) * 0.85
+
+        async with db_session() as s:
+            # 查重
+            existing = await s.execute(
+                sa.select(Song).where(
+                    Song.source == meta.source, Song.source_id == meta.source_id
+                ).limit(1)
+            )
+            existing_song = existing.scalar_one_or_none()
+
+            if existing_song:
+                # 已存在，若已 ready 则跳过下载
+                if existing_song.status == "ready" and existing_song.audio_path:
+                    skipped += 1
+                    await task_manager.update_progress(
+                        job_id, pct, f"跳过已存在: {meta.title}"
+                    )
+                    continue
+                # 否则复用记录
+                song = existing_song
+            else:
+                song = Song(
+                    source=meta.source,
+                    source_id=meta.source_id,
+                    title=meta.title,
+                    artist=meta.artist,
+                    album=meta.album,
+                    duration=meta.duration,
+                    cover_url=meta.cover_url,
+                    heat=meta.heat,
+                    tags=json.dumps(meta.tags, ensure_ascii=False) if meta.tags else None,
+                    status="pending",
+                )
+                s.add(song)
+                await s.commit()
+                await s.refresh(song)
+
+            new_song_ids.append(song.id)
+
+            # 3. 下载
+            if download:
+                await task_manager.update_progress(
+                    job_id, pct, f"下载 [{i+1}/{len(metas)}] {meta.title}"
+                )
+                try:
+                    result = await provider.download(meta, str(audio_dir))
+                    if result.success and result.audio_path:
+                        song.audio_path = result.audio_path
+                        song.lrc_path = result.lrc_path
+                        song.lrc_format = result.lrc_format
+                        song.duration = result.meta.duration or song.duration
+                        song.album = result.meta.album or song.album
+                        song.cover_url = result.meta.cover_url or song.cover_url
+                        song.status = "ready"
+                        song.error = None
+                        downloaded += 1
+                        logger.info("[crawl] ✓ %s - %s", meta.title, meta.artist)
+                    else:
+                        song.status = "error"
+                        song.error = (result.error or "下载失败")[:500]
+                        failed += 1
+                        logger.warning("[crawl] ✗ %s: %s", meta.title, result.error)
+                except Exception as e:
+                    song.status = "error"
+                    song.error = f"{type(e).__name__}: {e}"[:500]
+                    failed += 1
+                    logger.exception("[crawl] 下载异常: %s", meta.title)
+
+                await s.commit()
+
+    await task_manager.update_progress(job_id, 1.0, "完成")
+
+    logger.info("[crawl_songs %s] 搜索=%d 下载=%d 跳过=%d 失败=%d",
+                job_id, len(metas), downloaded, skipped, failed)
 
     return {
         "keyword": keyword,
         "source": source,
-        "found": 0,
-        "downloaded": 0,
-        "note": "阶段 0 占位实现，阶段 1 接入真实音乐源",
+        "found": len(metas),
+        "downloaded": downloaded,
+        "skipped": skipped,
+        "failed": failed,
+        "song_ids": new_song_ids,
     }
 
 
@@ -53,12 +158,12 @@ async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, An
     logger.info(
         "[crawl_wallpapers %s] keyword=%s source=%s limit=%s", job_id, keyword, source, limit
     )
-    await task_manager.update_progress(job_id, 0.5, "骨架实现：阶段 1 接入真实壁纸源")
+    await task_manager.update_progress(job_id, 0.5, "壁纸源需配置 API Key")
     return {
         "keyword": keyword,
         "source": source,
         "found": 0,
-        "note": "阶段 0 占位实现",
+        "note": "阶段 4：需配置 PEXELS_API_KEY / PIXABAY_API_KEY",
     }
 
 

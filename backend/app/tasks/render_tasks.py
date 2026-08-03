@@ -154,9 +154,15 @@ async def _do_render(
         await task_manager.update_progress(job_id, 0.11, "检测高潮片段")
         try:
             from app.services.analyze import detect_chorus
-            chorus_range = await detect_chorus(audio_path)
-            logger.info("[render_clip %s] 检测到高潮区间: [%.1f, %.1f]",
-                        job_id, chorus_range[0], chorus_range[1])
+            chorus_range = await detect_chorus(
+                audio_path,
+                title=title,
+                artist=artist,
+                lrc_path=lrc_path,
+            )
+            logger.info("[render_clip %s] 检测到高潮区间: [%.1f, %.1f] (mode=%s)",
+                        job_id, chorus_range[0], chorus_range[1],
+                        __import__("app.core.config", fromlist=["settings"]).CHORUS_DETECT_MODE)
         except Exception as e:
             logger.warning("高潮检测失败，回退完整播放: %s", e)
             mode = "full"

@@ -70,6 +70,17 @@ class Settings(BaseSettings):
     DEFAULT_PRESET: str = "medium"
     DEFAULT_FPS: int = 30
 
+    # ---- 高潮检测 ----
+    # 模式: energy（numpy 能量法，默认）/ llm（LLM 语义判断）
+    CHORUS_DETECT_MODE: str = "energy"
+    CHORUS_TARGET_LEN: float = 20.0  # 截取目标长度（秒）
+
+    # ---- LLM 配置（OpenAI 兼容接口，用于 LLM 高潮检测等）----
+    # 留空则禁用 LLM 相关功能
+    LLM_API_KEY: Optional[str] = None
+    LLM_BASE_URL: str = "https://open.bigmodel.cn/api/paas/v4"
+    LLM_MODEL: str = "glm-4-flash"
+
     # ---- 便捷派生属性 ----
     @property
     def db_url(self) -> str:
