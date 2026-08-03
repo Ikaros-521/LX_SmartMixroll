@@ -1,0 +1,74 @@
+"""歌词解析与 ASS 生成测试。"""
+import pytest
+
+from app.services.render.lyrics import parse_lrc
+from app.services.render.ass_builder import SubtitleStyle, build_ass, _fmt_ass_time
+
+
+SAMPLE_LRC = """[ti:测试歌曲]
+[ar:测试歌手]
+[00:01.23]第一行歌词
+[00:03.50]第二行歌词
+[00:05.00]第三行歌词
+[00:05.00]第三行歌词
+"""
+
+
+def test_parse_lrc_basic():
+    p = parse_lrc(SAMPLE_LRC)
+    assert p.title == "测试歌曲"
+    assert p.artist == "测试歌手"
+    assert len(p.lines) == 3  # 第 4 行重复被去重
+    assert p.lines[0].start == pytest.approx(1.23)
+    assert p.lines[1].start == pytest.approx(3.50)
+    assert p.lines[2].text == "第三行歌词"
+
+
+def test_parse_lrc_empty():
+    p = parse_lrc("")
+    assert p.empty
+    assert p.lines == []
+
+
+def test_parse_lrc_multi_timestamp():
+    # 一行多个时间戳共享歌词
+    p = parse_lrc("[00:01.00][00:05.00]副歌")
+    assert len(p.lines) == 2
+    assert p.lines[0].start == 1.0
+    assert p.lines[1].start == 5.0
+    assert p.lines[0].text == "副歌"
+
+
+def test_fmt_ass_time():
+    assert _fmt_ass_time(0) == "0:00:00.00"
+    assert _fmt_ass_time(1.23) == "0:00:01.23"
+    assert _fmt_ass_time(65.5) == "0:01:05.50"
+    assert _fmt_ass_time(3661.99) == "1:01:01.99"
+
+
+def test_build_ass(tmp_path):
+    p = parse_lrc(SAMPLE_LRC)
+    out = build_ass(
+        p, duration=10.0, style=SubtitleStyle(),
+        out_path=tmp_path / "test.ass",
+    )
+    content = open(out, encoding="utf-8").read()
+    assert "[Script Info]" in content
+    assert "Style: Active" in content
+    assert "Style: Inactive" in content
+    assert "Dialogue:" in content
+    assert "第一行歌词" in content
+    # 应有 3 个 Dialogue 行（去重后）
+    assert content.count("Dialogue:") == 3
+
+
+def test_build_ass_empty_lyrics(tmp_path):
+    """无歌词也应能生成合法 ASS。"""
+    p = parse_lrc("")
+    out = build_ass(
+        p, duration=10.0, style=SubtitleStyle(),
+        out_path=tmp_path / "empty.ass",
+    )
+    content = open(out, encoding="utf-8").read()
+    assert "[Script Info]" in content
+    assert "Dialogue:" not in content

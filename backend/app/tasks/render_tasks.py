@@ -1,12 +1,17 @@
-"""单首合成任务处理函数。
-
-阶段 0 放骨架，阶段 1 接入真实 FFmpeg 合成管线。
-"""
+"""单首合成任务处理函数。"""
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
+import sqlalchemy as sa
+
 from app.core.logging import get_logger
+from app.db.session import db_session
+from app.models import Clip, Song, Template, Wallpaper
+from app.models.job import STATUS_FAILED
+from app.services.render.compose import ComposeInput, compose_clip
+from app.services.render.lyrics import parse_lrc_file
 from app.tasks.task_manager import task_manager
 
 logger = get_logger(__name__)
@@ -18,29 +23,182 @@ async def render_clip(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     payload:
       - song_id
       - wallpaper_id (可选)
-      - template_id (可选，默认模板)
+      - template_id (可选)
+      - clip_id (预创建的 Clip 记录 id)
       - ratio: "16:9" / "9:16"
       - mode: "full" / "high_chorus"
     """
     song_id = payload["song_id"]
+    clip_id = payload.get("clip_id")
+    wallpaper_id = payload.get("wallpaper_id")
     ratio = payload.get("ratio", "16:9")
     mode = payload.get("mode", "full")
 
     logger.info("[render_clip %s] song=%s ratio=%s mode=%s", job_id, song_id, ratio, mode)
 
-    # 阶段 0 占位
-    # TODO 阶段1:
-    #   1. 取 Song(音频+LRC)、Wallpaper、Template
-    #   2. 用 ass_builder 渲染 ASS 字幕
-    #   3. 调 ffmpeg_wrapper 合成 MP4 (壁纸循环 + 字幕烧录 + 标题/进度条)
-    #   4. 落库 Clip
-    for i in range(1, 6):
-        await task_manager.update_progress(job_id, i / 6, f"骨架步骤 {i}/5")
+    # 标记 Clip 进入 rendering
+    if clip_id:
+        async with db_session() as s:
+            await s.execute(
+                sa.update(Clip).where(Clip.id == clip_id).values(status="rendering")
+            )
+            await s.commit()
+
+    try:
+        result = await _do_render(job_id, payload, song_id, wallpaper_id, ratio, mode, clip_id)
+    except Exception as e:
+        import traceback
+        err = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
+        logger.exception("[render_clip %s] 失败", job_id)
+        if clip_id:
+            async with db_session() as s:
+                await s.execute(
+                    sa.update(Clip)
+                    .where(Clip.id == clip_id)
+                    .values(status="error", error=err[:1000])
+                )
+                await s.commit()
+        raise
+
+    # 落库 Clip
+    if clip_id:
+        async with db_session() as s:
+            await s.execute(
+                sa.update(Clip)
+                .where(Clip.id == clip_id)
+                .values(
+                    status="ready",
+                    path=result["path"],
+                    duration=result["duration"],
+                    width=result["width"],
+                    height=result["height"],
+                    error=None,
+                )
+            )
+            await s.commit()
+
+    return result
+
+
+async def _do_render(
+    job_id: str,
+    payload: dict,
+    song_id: str,
+    wallpaper_id: str | None,
+    ratio: str,
+    mode: str,
+    clip_id: str | None = None,
+) -> dict[str, Any]:
+    """实际合成。"""
+    import uuid
+    from pathlib import Path
+
+    from app.core.config import media_subdir
+
+    # 1. 读 Song
+    async with db_session() as s:
+        song = await s.get(Song, song_id)
+        if not song:
+            raise ValueError(f"歌曲不存在: {song_id}")
+        audio_path = song.audio_path
+        title = song.title
+        artist = song.artist or ""
+        lrc_path = song.lrc_path
+
+        # 读 Wallpaper（可选）
+        bg_path = None
+        if wallpaper_id:
+            wp = await s.get(Wallpaper, wallpaper_id)
+            if wp and wp.local_path:
+                bg_path = wp.local_path
+
+    if not audio_path:
+        raise ValueError("歌曲缺少音频文件 (audio_path 为空)")
+
+    await task_manager.update_progress(job_id, 0.05, "准备素材")
+
+    # 2. 解析歌词
+    lyrics = None
+    if lrc_path:
+        import os
+        if os.path.exists(lrc_path):
+            lyrics = parse_lrc_file(lrc_path)
+            await task_manager.update_progress(
+                job_id, 0.1, f"歌词就绪 ({len(lyrics.lines)} 行)"
+            )
+
+    # 3. 输出路径
+    clips_dir = media_subdir("clips")
+    out_name = f"{title[:30]}_{ratio.replace(':', 'x')}_{uuid.uuid4().hex[:6]}.mp4"
+    # 清理文件名非法字符
+    for ch in '<>:"/\\|?*':
+        out_name = out_name.replace(ch, "_")
+    out_path = clips_dir / out_name
+
+    # 4. 进度回调（映射 0.1~0.95）
+    last = [0.1]
+
+    def on_progress(p: float) -> None:
+        mapped = 0.1 + p * 0.85
+        if mapped - last[0] > 0.05:
+            last[0] = mapped
+            # 这里不能 await（回调是同步的），用 create_task
+            import asyncio
+            asyncio.create_task(
+                task_manager.update_progress(job_id, mapped, f"合成中 {int(p*100)}%")
+            )
+
+    # 5. 合成
+    await task_manager.update_progress(job_id, 0.12, "开始合成")
+    compose_input = ComposeInput(
+        audio_path=audio_path,
+        lyrics=lyrics,
+        lrc_path=lrc_path if lyrics is None else None,
+        title=title,
+        artist=artist,
+        background_path=bg_path,
+        ratio=ratio,
+        mode=mode,
+        chorus_range=payload.get("chorus_range"),  # 可选
+    )
+    res = await compose_clip(compose_input, out_path, on_progress=on_progress)
+    if not res.success:
+        raise RuntimeError(f"合成失败: {res.error}")
+
+    await task_manager.update_progress(job_id, 0.98, "生成缩略图")
+
+    # 6. 生成缩略图（取第 2 秒）
+    thumb_path = None
+    try:
+        from app.tasks.ffmpeg import run_ffmpeg
+        thumb_dir = media_subdir("thumbnails")
+        thumb_path = thumb_dir / f"{out_path.stem}.jpg"
+        await run_ffmpeg(
+            ["-ss", "2", "-i", str(out_path), "-frames:v", "1",
+             "-vf", "scale=480:-1", "-q:v", "3", str(thumb_path)],
+            label="thumbnail",
+        )
+    except Exception as e:
+        logger.warning("缩略图生成失败: %s", e)
+        thumb_path = None
+
+    # 更新 Clip 缩略图
+    if clip_id and thumb_path and thumb_path.exists():
+        async with db_session() as s:
+            await s.execute(
+                sa.update(Clip)
+                .where(Clip.id == clip_id)
+                .values(thumbnail_path=str(thumb_path))
+            )
+            await s.commit()
+
+    await task_manager.update_progress(job_id, 1.0, "完成")
     return {
-        "song_id": song_id,
-        "ratio": ratio,
-        "mode": mode,
-        "note": "阶段 0 占位实现，阶段 1 接入真实合成",
+        "path": res.output_path,
+        "duration": res.duration,
+        "width": res.width,
+        "height": res.height,
+        "thumbnail": str(thumb_path) if thumb_path else None,
     }
 
 

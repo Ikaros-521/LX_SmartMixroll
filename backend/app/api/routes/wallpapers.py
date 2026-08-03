@@ -102,3 +102,54 @@ async def search_wallpapers(body: WallpaperSearchRequest) -> dict:
         },
     )
     return {"job_id": job_id, "ok": True}
+
+
+@router.post("/import-local")
+async def import_local_wallpaper(
+    body: dict, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """本地壁纸导入（视频或图片）。
+
+    body:
+      - file_path: 本地文件路径
+      - theme: 主题（可选）
+      - copy: 是否复制到 data/wallpapers（默认 True）
+    """
+    import os
+    import os.path as op
+    import shutil
+    from pathlib import Path
+
+    from app.core.config import media_subdir
+    from app.tasks.ffmpeg import probe_duration
+
+    file_path = body.get("file_path")
+    if not file_path or not os.path.exists(file_path):
+        raise HTTPException(400, f"文件不存在: {file_path}")
+
+    src = Path(file_path)
+    do_copy = body.get("copy", True)
+    wp_dir = media_subdir("wallpapers")
+    if do_copy:
+        dst = wp_dir / src.name
+        i = 1
+        while dst.exists():
+            dst = wp_dir / f"{src.stem}_{i}{src.suffix}"
+            i += 1
+        shutil.copy2(file_path, dst)
+        local_path = str(dst)
+    else:
+        local_path = file_path
+
+    duration = await probe_duration(local_path)
+    wp = Wallpaper(
+        source="local",
+        url=None,
+        local_path=local_path,
+        duration=duration,
+        theme=body.get("theme"),
+        status="ready",
+    )
+    session.add(wp)
+    await session.commit()
+    return _serialize(wp)

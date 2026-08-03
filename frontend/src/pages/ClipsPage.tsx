@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Button,
+  Drawer,
   Form,
   Modal,
   Popconfirm,
@@ -8,45 +9,54 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
+  Typography,
   App,
 } from 'antd';
+import { DownloadOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
 import { songsApi } from '@/api/songs';
-import { templatesApi } from '@/api/templates';
+import { useJobsStore } from '@/stores/jobsStore';
 import type { Clip } from '@/types';
+
+// 媒体文件 URL 构造（后端 /api/v1/media/file）
+function mediaUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  return '/api/v1/media/file?path=' + encodeURIComponent(path);
+}
 
 export default function ClipsPage() {
   const qc = useQueryClient();
   const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const [ratio, setRatio] = useState<string>();
-
-  // 合成弹窗
   const [renderOpen, setRenderOpen] = useState(false);
   const [form] = Form.useForm();
+  const [previewClip, setPreviewClip] = useState<Clip | null>(null);
+  const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
     queryKey: ['clips', page, ratio],
     queryFn: () => clipsApi.list({ page, page_size: 20, ratio }),
+    // 有渲染中任务时自动刷新
+    refetchInterval: (q) => {
+      const hasRendering = (q.state.data?.items ?? []).some(
+        (c) => c.status === 'rendering' || c.status === 'pending'
+      );
+      return hasRendering ? 2000 : false;
+    },
   });
 
-  // 合成弹窗所需依赖
   const songsList = useQuery({
     queryKey: ['songs', 'ready'],
     queryFn: () => songsApi.list({ status: 'ready', page_size: 100 }),
-    enabled: renderOpen,
-  });
-  const templatesList = useQuery({
-    queryKey: ['templates'],
-    queryFn: templatesApi.list,
     enabled: renderOpen,
   });
 
   const renderMut = useMutation({
     mutationFn: (v: {
       song_id: string;
-      template_id?: string;
       ratio: '16:9' | '9:16';
       mode: 'full' | 'high_chorus';
     }) => clipsApi.render({ ...v }),
@@ -64,14 +74,22 @@ export default function ClipsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['clips'] }),
   });
 
-  const statusTag = (c: Clip) => {
+  // 任务进度映射到 clip 状态（SSE 推送）
+  const clipStatus = (c: Clip) => {
+    // 同歌曲的 running render 任务表示该 clip 在合成
+    const hasRunningJob = Object.values(jobs).some(
+      (j) => j.type === 'render_clip' && (j.status === 'running' || j.status === 'pending')
+    );
+    let status = c.status;
+    if (c.status === 'pending' && hasRunningJob) status = 'rendering';
+
     const map: Record<string, string> = {
       pending: 'default', rendering: 'processing', ready: 'success', error: 'error',
     };
     const label: Record<string, string> = {
       pending: '排队', rendering: '合成中', ready: '就绪', error: '错误',
     };
-    return <Tag color={map[c.status]}>{label[c.status] ?? c.status}</Tag>;
+    return <Tag color={map[status]}>{label[status] ?? status}</Tag>;
   };
 
   return (
@@ -88,6 +106,9 @@ export default function ClipsPage() {
           onChange={(v) => { setRatio(v); setPage(1); }}
         />
         <Button type="primary" onClick={() => setRenderOpen(true)}>合成单首</Button>
+        <Typography.Text type="secondary">
+          合成流程：选歌曲 → 选宽高比/模式 → 提交 → 后台 FFmpeg 合成（含歌词字幕、标题、进度条）
+        </Typography.Text>
       </Space>
 
       <Table<Clip>
@@ -99,6 +120,19 @@ export default function ClipsPage() {
           onChange: setPage, showTotal: (t) => `共 ${t} 条`,
         }}
         columns={[
+          {
+            title: '预览', width: 100, render: (_, r) =>
+              r.thumbnail_path ? (
+                <img
+                  src={mediaUrl(r.thumbnail_path) ?? ''}
+                  alt=""
+                  style={{ width: 80, borderRadius: 4, cursor: 'pointer' }}
+                  onClick={() => r.status === 'ready' && setPreviewClip(r)}
+                />
+              ) : (
+                <span style={{ color: '#ccc' }}>无</span>
+              ),
+          },
           { title: '歌曲', render: (_, r) => r.song?.title ?? r.song_id, ellipsis: true },
           { title: '歌手', render: (_, r) => r.song?.artist ?? '-', width: 140 },
           { title: '宽高比', dataIndex: 'ratio', width: 90, render: (v) => <Tag>{v}</Tag> },
@@ -110,17 +144,36 @@ export default function ClipsPage() {
             title: '时长', width: 90, render: (_, r) =>
               r.duration ? `${r.duration.toFixed(1)}s` : '-',
           },
-          { title: '状态', width: 120, render: (_, r) => statusTag(r) },
+          { title: '状态', width: 100, render: (_, r) => clipStatus(r) },
           {
-            title: '操作', width: 100, render: (_, r) => (
-              <Popconfirm title="删除该片段？" onConfirm={() => delMut.mutate(r.id)}>
-                <Button type="link" danger size="small">删除</Button>
-              </Popconfirm>
+            title: '操作', width: 160, render: (_, r) => (
+              <Space size="small">
+                <Tooltip title="预览播放">
+                  <Button
+                    type="link" size="small"
+                    icon={<PlayCircleOutlined />}
+                    disabled={r.status !== 'ready'}
+                    onClick={() => setPreviewClip(r)}
+                  />
+                </Tooltip>
+                <Tooltip title="下载">
+                  <Button
+                    type="link" size="small"
+                    icon={<DownloadOutlined />}
+                    disabled={r.status !== 'ready' || !r.path}
+                    href={r.path ? `${mediaUrl(r.path)}&download=true` : undefined}
+                  />
+                </Tooltip>
+                <Popconfirm title="删除该片段？" onConfirm={() => delMut.mutate(r.id)}>
+                  <Button type="link" danger size="small">删除</Button>
+                </Popconfirm>
+              </Space>
             ),
           },
         ]}
       />
 
+      {/* 合成表单 */}
       <Modal
         title="合成单首音乐视频"
         open={renderOpen}
@@ -129,6 +182,7 @@ export default function ClipsPage() {
         confirmLoading={renderMut.isPending}
         okText="提交合成"
         destroyOnClose
+        width={520}
       >
         <Form
           form={form}
@@ -142,33 +196,22 @@ export default function ClipsPage() {
               loading={songsList.isLoading}
               options={(songsList.data?.items ?? []).map((s) => ({
                 value: s.id,
-                label: `${s.title} - ${s.artist ?? '未知'}`,
+                label: `${s.title} - ${s.artist ?? '未知'}${s.lrc_path ? ' 🎵' : ''}`,
               }))}
               showSearch
               optionFilterProp="label"
-            />
-          </Form.Item>
-          <Form.Item name="template_id" label="模板（可选，默认用默认模板）">
-            <Select
-              allowClear
-              placeholder="默认模板"
-              loading={templatesList.isLoading}
-              options={(templatesList.data ?? []).map((t) => ({
-                value: t.id,
-                label: `${t.name}${t.is_default ? '（默认）' : ''}`,
-              }))}
             />
           </Form.Item>
           <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
             <Form.Item name="ratio" label="宽高比" style={{ flex: 1 }}>
               <Select
                 options={[
-                  { value: '16:9', label: '16:9 横屏' },
-                  { value: '9:16', label: '9:16 竖屏' },
+                  { value: '16:9', label: '16:9 横屏 (1920×1080)' },
+                  { value: '9:16', label: '9:16 竖屏 (1080×1920)' },
                 ]}
               />
             </Form.Item>
-            <Form.Item name="mode" label="模式" style={{ flex: 1 }}>
+            <Form.Item name="mode" label="播放模式" style={{ flex: 1 }}>
               <Select
                 options={[
                   { value: 'full', label: '完整播放' },
@@ -177,9 +220,57 @@ export default function ClipsPage() {
               />
             </Form.Item>
           </Space>
-          <Tag color="warning">阶段 0：提交后将运行骨架任务，阶段 1 起真正合成视频</Tag>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 歌曲名带 🎵 表示已关联歌词。合成包含：背景循环 + 逐行歌词字幕 + 标题 + 进度条。
+          </Typography.Text>
         </Form>
       </Modal>
+
+      {/* 预览抽屉 */}
+      <Drawer
+        title={previewClip ? `预览 - ${previewClip.song?.title ?? ''}` : ''}
+        open={!!previewClip}
+        onClose={() => setPreviewClip(null)}
+        width={previewClip?.ratio === '9:16' ? 420 : 860}
+        extra={
+          previewClip?.path && (
+            <Button
+              icon={<DownloadOutlined />}
+              href={`${mediaUrl(previewClip.path)}&download=true`}
+            >
+              下载
+            </Button>
+          )
+        }
+      >
+        {previewClip?.path && (
+          <video
+            src={mediaUrl(previewClip.path) ?? ''}
+            controls
+            autoPlay
+            style={{
+              width: '100%',
+              borderRadius: 8,
+              background: '#000',
+              maxHeight: previewClip.ratio === '9:16' ? 600 : '70vh',
+              display: 'block',
+              margin: '0 auto',
+            }}
+          />
+        )}
+        {previewClip && (
+          <div style={{ marginTop: 16 }}>
+            <Typography.Paragraph>
+              <strong>{previewClip.song?.title}</strong>
+              {previewClip.song?.artist && ` - ${previewClip.song.artist}`}
+            </Typography.Paragraph>
+            <Typography.Text type="secondary">
+              {previewClip.ratio} · {previewClip.width}×{previewClip.height} ·{' '}
+              {previewClip.duration?.toFixed(1)}s · {previewClip.mode === 'high_chorus' ? '高潮截取' : '完整播放'}
+            </Typography.Text>
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

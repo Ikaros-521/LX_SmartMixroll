@@ -27,4 +27,9 @@ export const wallpapersApi = {
         theme,
       })
       .then((r) => r.data),
+
+  importLocal: (data: { file_path: string; theme?: string; copy?: boolean }) =>
+    api
+      .post<Wallpaper>('/wallpapers/import-local', data)
+      .then((r) => r.data),
 };

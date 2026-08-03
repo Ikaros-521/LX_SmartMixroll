@@ -1,4 +1,4 @@
 """API 路由集合。"""
-from app.api.routes import clips, jobs, mix, songs, templates, wallpapers
+from app.api.routes import clips, jobs, media, mix, songs, templates, wallpapers
 
-__all__ = ["songs", "wallpapers", "templates", "clips", "mix", "jobs"]
+__all__ = ["songs", "wallpapers", "templates", "clips", "mix", "jobs", "media"]

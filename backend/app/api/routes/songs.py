@@ -143,22 +143,71 @@ async def search_songs(body: SongSearchRequest) -> dict:
 async def import_local_song(
     body: SongImportLocalRequest, session: AsyncSession = Depends(DbSession)
 ) -> dict:
-    """本地文件导入：只建元数据，标记 pending（歌词后续补）。"""
+    """本地文件导入：建元数据 + 自动关联歌词 + 探测时长。
+
+    - 自动探测同名 .lrc（如 song.mp3 → song.lrc）
+    - 可选把文件复制到 data/audio 统一管理
+    """
+    import asyncio
     import os
+    import os.path as op
+    import shutil
+
+    from app.core.config import media_subdir
+    from app.tasks.ffmpeg import probe_duration
 
     if not os.path.exists(body.file_path):
         raise HTTPException(400, f"文件不存在: {body.file_path}")
 
-    import os.path as op
-
+    src = Path(body.file_path) if False else None  # 占位避免误用
+    from pathlib import Path as _P
+    src = _P(body.file_path)
     title = body.title or op.splitext(op.basename(body.file_path))[0]
+
+    # 决定音频最终路径
+    audio_dir = media_subdir("audio")
+    if body.copy:
+        dst_audio = audio_dir / f"{title}{src.suffix}".replace(":", "_")
+        # 避免重名
+        i = 1
+        while dst_audio.exists():
+            dst_audio = audio_dir / f"{title}_{i}{src.suffix}"
+            i += 1
+        shutil.copy2(body.file_path, dst_audio)
+        audio_path = str(dst_audio)
+    else:
+        audio_path = body.file_path
+
+    # 歌词：优先用户指定，否则探测同名 .lrc
+    lrc_path = body.lrc_path
+    if not lrc_path:
+        candidate = src.with_suffix(".lrc")
+        if candidate.exists():
+            lrc_path = str(candidate)
+    lrc_final_path = None
+    if lrc_path and os.path.exists(lrc_path):
+        if body.copy:
+            lrc_dir = media_subdir("lrc")
+            dst_lrc = lrc_dir / f"{title}.lrc"
+            shutil.copy2(lrc_path, dst_lrc)
+            lrc_final_path = str(dst_lrc)
+        else:
+            lrc_final_path = lrc_path
+
+    # 探测音频时长
+    duration = await probe_duration(audio_path)
+
     song = Song(
         source="local",
         title=title,
         artist=body.artist,
+        album=body.album,
         style=body.style,
         theme=body.theme,
-        audio_path=body.file_path,
+        duration=duration,
+        audio_path=audio_path,
+        lrc_path=lrc_final_path,
+        lrc_format="lrc" if lrc_final_path else None,
         status="ready",
     )
     session.add(song)

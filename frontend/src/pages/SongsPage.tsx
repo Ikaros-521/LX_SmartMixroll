@@ -8,6 +8,7 @@ import {
   Space,
   Table,
   Tag,
+  Typography,
   App,
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -29,6 +30,8 @@ export default function SongsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [importPath, setImportPath] = useState('');
   const [importTitle, setImportTitle] = useState('');
+  const [importArtist, setImportArtist] = useState('');
+  const [importLrc, setImportLrc] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['songs', filters, page],
@@ -46,12 +49,20 @@ export default function SongsPage() {
   });
 
   const importMut = useMutation({
-    mutationFn: () => songsApi.importLocal({ file_path: importPath, title: importTitle || undefined }),
+    mutationFn: () => songsApi.importLocal({
+      file_path: importPath,
+      title: importTitle || undefined,
+      artist: importArtist || undefined,
+      lrc_path: importLrc || undefined,
+      copy: true,
+    }),
     onSuccess: () => {
       message.success('导入成功');
       setImportOpen(false);
       setImportPath('');
       setImportTitle('');
+      setImportArtist('');
+      setImportLrc('');
       qc.invalidateQueries({ queryKey: ['songs'] });
     },
     onError: (e: Error) => message.error(e.message),
@@ -105,11 +116,23 @@ export default function SongsPage() {
           showTotal: (t) => `共 ${t} 条`,
         }}
         columns={[
-          { title: '标题', dataIndex: 'title', ellipsis: true },
+          {
+            title: '标题', dataIndex: 'title', ellipsis: true,
+            render: (v, r) => (
+              <span>
+                {v}
+                {r.lrc_path && <span title="已关联歌词" style={{ marginLeft: 4 }}>🎵</span>}
+              </span>
+            ),
+          },
           { title: '歌手', dataIndex: 'artist', width: 140 },
           { title: '来源', dataIndex: 'source', width: 90, render: (s) => <Tag>{s}</Tag> },
           { title: '风格', dataIndex: 'style', width: 100 },
           { title: '主题', dataIndex: 'theme', width: 100 },
+          {
+            title: '时长', width: 80, render: (_, r) =>
+              r.duration ? `${Math.floor(r.duration / 60)}:${String(Math.round(r.duration % 60)).padStart(2, '0')}` : '-',
+          },
           {
             title: '热度', dataIndex: 'heat', width: 80, sorter: (a, b) => a.heat - b.heat,
           },
@@ -161,18 +184,47 @@ export default function SongsPage() {
         onOk={() => importMut.mutate()}
         confirmLoading={importMut.isPending}
         okText="导入"
+        width={520}
       >
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Input
-            placeholder="完整文件路径，如 D:/music/song.mp3"
-            value={importPath}
-            onChange={(e) => setImportPath(e.target.value)}
-          />
-          <Input
-            placeholder="标题（可空，默认用文件名）"
-            value={importTitle}
-            onChange={(e) => setImportTitle(e.target.value)}
-          />
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>音频文件路径 *</Typography.Text>
+            <Input
+              placeholder="完整路径，如 D:/music/song.mp3"
+              value={importPath}
+              onChange={(e) => setImportPath(e.target.value)}
+            />
+          </div>
+          <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+            <div style={{ flex: 1 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>标题（可空）</Typography.Text>
+              <Input
+                placeholder="默认用文件名"
+                value={importTitle}
+                onChange={(e) => setImportTitle(e.target.value)}
+              />
+            </div>
+            <div style={{ flex: 1 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>歌手（可空）</Typography.Text>
+              <Input
+                value={importArtist}
+                onChange={(e) => setImportArtist(e.target.value)}
+              />
+            </div>
+          </Space>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              歌词文件路径（可空，不填会自动探测同名 .lrc）
+            </Typography.Text>
+            <Input
+              placeholder="如 D:/music/song.lrc"
+              value={importLrc}
+              onChange={(e) => setImportLrc(e.target.value)}
+            />
+          </div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 文件会被复制到 data/audio 统一管理。支持的格式：mp3/wav/flac/m4a/aac 等。
+          </Typography.Text>
         </Space>
       </Modal>
     </div>

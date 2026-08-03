@@ -38,7 +38,10 @@ export const songsApi = {
     file_path: string;
     title?: string;
     artist?: string;
+    album?: string;
     style?: string;
     theme?: string;
+    lrc_path?: string;
+    copy?: boolean;
   }) => api.post<Song>('/songs/import-local', data).then((r) => r.data),
 };
