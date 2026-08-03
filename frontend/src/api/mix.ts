@@ -7,6 +7,25 @@ export interface MixListParams {
   page_size?: number;
 }
 
+export interface PreviewItem {
+  order: number;
+  clip_id: string;
+  song_id: string;
+  title: string;
+  artist: string | null;
+  ratio: string;
+  duration: number | null;
+  transition: string;
+}
+
+export interface PreviewResult {
+  items: PreviewItem[];
+  count: number;
+  total_duration: number;
+  transition?: string;
+  transition_duration?: number;
+}
+
 export const mixApi = {
   list: (params: MixListParams = {}) =>
     api.get<Page<MixProject>>('/mix', { params }).then((r) => r.data),
@@ -23,6 +42,14 @@ export const mixApi = {
     api
       .post<{ job_id: string; ok: boolean }>(`/mix/${id}/render`)
       .then((r) => r.data),
+
+  /** 预览已存在项目的选片 */
+  previewProject: (id: string) =>
+    api.post<PreviewResult>(`/mix/${id}/preview`).then((r) => r.data),
+
+  /** 按规则 dry-run 预览（无需先创建项目） */
+  previewRule: (rule: Partial<MixRule>) =>
+    api.post<PreviewResult>('/mix/preview', rule).then((r) => r.data),
 
   reorder: (id: string, items: { item_id: string; order?: number; transition?: string }[]) =>
     api.patch(`/mix/${id}/items`, items).then((r) => r.data),

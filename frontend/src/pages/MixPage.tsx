@@ -14,10 +14,23 @@ import {
   Typography,
   App,
 } from 'antd';
+import { DownloadOutlined, PlayCircleOutlined, EyeOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { mixApi } from '@/api/mix';
+import { mixApi, type PreviewResult } from '@/api/mix';
 import { useJobsStore } from '@/stores/jobsStore';
-import type { MixProject } from '@/types';
+import type { MixProject, MixRule } from '@/types';
+
+function mediaUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  return '/api/v1/media/file?path=' + encodeURIComponent(path);
+}
+
+function fmtDur(s: number | null | undefined): string {
+  if (!s) return '-';
+  const m = Math.floor(s / 60);
+  const sec = Math.round(s % 60);
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
 
 export default function MixPage() {
   const qc = useQueryClient();
@@ -25,29 +38,40 @@ export default function MixPage() {
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [form] = Form.useForm();
+  const [detailProject, setDetailProject] = useState<MixProject | null>(null);
+  const [previewData, setPreviewData] = useState<PreviewResult | null>(null);
+  const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
     queryKey: ['mix', page],
     queryFn: () => mixApi.list({ page, page_size: 20 }),
+    refetchInterval: (q) => {
+      const hasActive = (q.state.data?.items ?? []).some(
+        (p) => p.status === 'rendering' || p.status === 'queued'
+      );
+      return hasActive ? 2000 : false;
+    },
   });
 
   const createMut = useMutation({
     mutationFn: (v: {
       name: string;
       ratio: '16:9' | '9:16';
-      sort: 'heat_desc' | 'random' | 'title_asc';
+      sort: string;
       max_count?: number;
-      max_total_duration?: number;
+      transition: string;
+      transition_duration: number;
     }) =>
       mixApi.create({
         name: v.name,
         ratio: v.ratio,
         rule: {
-          filter: {},
-          sort: v.sort,
+          filter: { ratio: v.ratio },
+          sort: v.sort as any,
           max_count: v.max_count ?? null,
-          max_total_duration: v.max_total_duration ?? null,
-        },
+          transition: v.transition,
+          transition_duration: v.transition_duration,
+        } as MixRule,
       }),
     onSuccess: () => {
       message.success('已创建混排项目');
@@ -72,6 +96,12 @@ export default function MixPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['mix'] }),
   });
 
+  const previewMut = useMutation({
+    mutationFn: (id: string) => mixApi.previewProject(id),
+    onSuccess: (res) => setPreviewData(res),
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const statusTag = (s: MixProject['status']) => {
     const map: Record<string, string> = {
       draft: 'default', queued: 'processing', rendering: 'processing',
@@ -88,7 +118,7 @@ export default function MixPage() {
       <Space className="page-toolbar">
         <Button type="primary" onClick={() => setCreateOpen(true)}>新建混排项目</Button>
         <Typography.Text type="secondary">
-          阶段 0：可创建项目。阶段 2 起接入真实筛选规则与拼接引擎。
+          把多个片段按规则（风格/歌手/热度筛选 + 排序）编排，拼接成一个长视频，支持转场效果。
         </Typography.Text>
       </Space>
 
@@ -102,32 +132,54 @@ export default function MixPage() {
         }}
         columns={[
           { title: '项目名', dataIndex: 'name', ellipsis: true },
-          { title: '宽高比', dataIndex: 'ratio', width: 90, render: (v) => <Tag>{v}</Tag> },
+          { title: '宽高比', dataIndex: 'ratio', width: 80, render: (v) => <Tag>{v}</Tag> },
           {
-            title: '排序规则', width: 130, render: (_, r) => {
+            title: '规则', width: 140, render: (_, r) => {
+              const rule = r.rule as any;
               const map: Record<string, string> = {
                 heat_desc: '热度↓', random: '随机', title_asc: '标题↑', custom: '自定义',
               };
-              return map[r.rule.sort] ?? r.rule.sort;
+              return (
+                <Space size={4}>
+                  <Tag>{map[rule?.sort] ?? rule?.sort}</Tag>
+                  {rule?.transition === 'xfade' && <Tag color="blue">交叉</Tag>}
+                  {rule?.transition === 'fade' && <Tag color="cyan">淡变</Tag>}
+                  {rule?.transition === 'none' && <Tag>无转场</Tag>}
+                </Space>
+              );
             },
           },
           {
-            title: '片段数', dataIndex: 'clip_count', width: 80,
+            title: '片段数', dataIndex: 'clip_count', width: 70,
             render: (v) => v ?? '-',
           },
           {
-            title: '总时长', width: 100, render: (_, r) =>
-              r.total_duration ? `${(r.total_duration / 60).toFixed(1)}min` : '-',
+            title: '总时长', width: 90, render: (_, r) => fmtDur(r.total_duration),
           },
-          { title: '状态', dataIndex: 'status', width: 100, render: (_, r) => statusTag(r.status) },
+          { title: '状态', dataIndex: 'status', width: 90, render: (_, r) => statusTag(r.status) },
           {
-            title: '操作', width: 160, render: (_, r) => (
+            title: '操作', width: 260, render: (_, r) => (
               <Space size="small">
+                <Button type="link" size="small" icon={<EyeOutlined />}
+                  onClick={() => previewMut.mutate(r.id)}
+                  loading={previewMut.isPending && previewMut.variables === r.id}
+                >
+                  预览
+                </Button>
                 <Button
-                  type="link"
-                  size="small"
-                  onClick={() => renderMut.mutate(r.id)}
+                  type="link" size="small" icon={<PlayCircleOutlined />}
+                  disabled={!r.output_path}
+                  onClick={async () => {
+                    const full = await mixApi.get(r.id);
+                    setDetailProject(full);
+                  }}
+                >
+                  播放
+                </Button>
+                <Button
+                  type="link" size="small"
                   disabled={r.status === 'rendering' || r.status === 'queued'}
+                  onClick={() => renderMut.mutate(r.id)}
                 >
                   生成
                 </Button>
@@ -140,6 +192,7 @@ export default function MixPage() {
         ]}
       />
 
+      {/* 创建项目 */}
       <Modal
         title="新建混排项目"
         open={createOpen}
@@ -148,43 +201,132 @@ export default function MixPage() {
         confirmLoading={createMut.isPending}
         okText="创建"
         destroyOnClose
+        width={520}
       >
         <Form
           form={form}
           layout="vertical"
           onFinish={(v) => createMut.mutate(v)}
-          initialValues={{ ratio: '16:9', sort: 'heat_desc' }}
+          initialValues={{ ratio: '16:9', sort: 'heat_desc', transition: 'xfade', transition_duration: 0.5 }}
         >
           <Form.Item name="name" label="项目名" rules={[{ required: true, message: '请输入项目名' }]}>
             <Input placeholder="如：热门华语 30 首" />
           </Form.Item>
           <Form.Item name="ratio" label="输出宽高比">
-            <Select
-              options={[
-                { value: '16:9', label: '16:9 横屏' },
-                { value: '9:16', label: '9:16 竖屏' },
-              ]}
-            />
+            <Select options={[
+              { value: '16:9', label: '16:9 横屏 (1920×1080)' },
+              { value: '9:16', label: '9:16 竖屏 (1080×1920)' },
+            ]} />
           </Form.Item>
           <Form.Item name="sort" label="排序规则">
-            <Select
-              options={[
-                { value: 'heat_desc', label: '按热度降序' },
-                { value: 'random', label: '随机' },
-                { value: 'title_asc', label: '按标题升序' },
-              ]}
-            />
+            <Select options={[
+              { value: 'heat_desc', label: '按热度降序' },
+              { value: 'title_asc', label: '按标题升序' },
+              { value: 'random', label: '随机' },
+            ]} />
+          </Form.Item>
+          <Form.Item name="max_count" label="最多片段数（可空=不限）">
+            <InputNumber min={1} max={200} style={{ width: '100%' }} placeholder="不限" />
           </Form.Item>
           <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
-            <Form.Item name="max_count" label="最多片段数" style={{ flex: 1 }}>
-              <InputNumber min={1} max={200} style={{ width: '100%' }} placeholder="不限" />
+            <Form.Item name="transition" label="转场效果" style={{ flex: 1 }}>
+              <Select options={[
+                { value: 'xfade', label: '交叉淡化（推荐）' },
+                { value: 'fade', label: '淡入淡出' },
+                { value: 'none', label: '无转场（最快）' },
+              ]} />
             </Form.Item>
-            <Form.Item name="max_total_duration" label="最长总时长(秒)" style={{ flex: 1 }}>
-              <InputNumber min={10} style={{ width: '100%' }} placeholder="不限" />
+            <Form.Item name="transition_duration" label="转场时长(秒)" style={{ flex: 1 }}>
+              <InputNumber min={0} max={3} step={0.1} style={{ width: '100%' }} />
             </Form.Item>
           </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 仅选取「已就绪」且宽高比匹配的片段。每首歌最多取一个片段。
+          </Typography.Text>
         </Form>
       </Modal>
+
+      {/* 选片预览 */}
+      <Modal
+        title={`选片预览 - ${previewData?.count ?? 0} 个片段`}
+        open={!!previewData}
+        onCancel={() => setPreviewData(null)}
+        footer={null}
+        width={640}
+      >
+        {previewData && (
+          <>
+            <Typography.Paragraph>
+              预计总时长：<strong>{fmtDur(previewData.total_duration)}</strong>
+              {previewData.transition && previewData.transition !== 'none' && (
+                <span>（含 {previewData.transition} 转场，每个 {previewData.transition_duration}s 重叠）</span>
+              )}
+            </Typography.Paragraph>
+            {previewData.items.length === 0 ? (
+              <Typography.Text type="secondary">
+                没有匹配的已就绪片段。请先在「曲库」导入歌曲并在「片段」合成（宽高比需一致）。
+              </Typography.Text>
+            ) : (
+              <Table
+                rowKey="clip_id"
+                size="small"
+                dataSource={previewData.items}
+                pagination={false}
+                scroll={{ y: 320 }}
+                columns={[
+                  { title: '#', dataIndex: 'order', width: 40 },
+                  { title: '歌曲', dataIndex: 'title', ellipsis: true },
+                  { title: '歌手', dataIndex: 'artist', width: 120, render: (v) => v ?? '-' },
+                  {
+                    title: '时长', dataIndex: 'duration', width: 70,
+                    render: (v) => fmtDur(v),
+                  },
+                  {
+                    title: '转场', dataIndex: 'transition', width: 80, render: (v) =>
+                      v === 'none' ? <Tag>-</Tag> : <Tag color="blue">{v}</Tag>,
+                  },
+                ]}
+              />
+            )}
+          </>
+        )}
+      </Modal>
+
+      {/* 结果预览抽屉 */}
+      <Drawer
+        title={detailProject ? `预览 - ${detailProject.name}` : ''}
+        open={!!detailProject}
+        onClose={() => setDetailProject(null)}
+        width={detailProject?.ratio === '9:16' ? 420 : 860}
+        extra={
+          detailProject?.output_path && (
+            <Button icon={<DownloadOutlined />}
+              href={`${mediaUrl(detailProject.output_path)}&download=true`}
+            >
+              下载
+            </Button>
+          )
+        }
+      >
+        {detailProject?.output_path && (
+          <video
+            src={mediaUrl(detailProject.output_path) ?? ''}
+            controls autoPlay
+            style={{ width: '100%', borderRadius: 8, background: '#000', maxHeight: '70vh' }}
+          />
+        )}
+        {detailProject && (
+          <div style={{ marginTop: 16 }}>
+            <Typography.Paragraph>
+              <strong>{detailProject.name}</strong>
+            </Typography.Paragraph>
+            <Typography.Text type="secondary">
+              {detailProject.ratio} · {detailProject.clip_count} 个片段 ·{' '}
+              {fmtDur(detailProject.total_duration)}
+            </Typography.Text>
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

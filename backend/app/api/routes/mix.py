@@ -87,6 +87,7 @@ async def create_project(
     )
     session.add(p)
     await session.commit()
+    await session.refresh(p)
     return _serialize(p, include_items=True)
 
 
@@ -97,6 +98,84 @@ async def trigger_render(pid: str, session: AsyncSession = Depends(DbSession)) -
         raise HTTPException(404, "项目不存在")
     job_id = await task_manager.submit(JOB_RENDER_MIX, {"project_id": pid})
     return {"job_id": job_id, "ok": True}
+
+
+@router.post("/preview")
+async def preview_selection(body: dict) -> dict:
+    """dry-run 预览：按规则返回将选中的片段，不实际拼接。
+
+    body: 完整 rule（同 MixProject.rule_json 结构）
+    """
+    from app.db.session import db_session
+    from app.services.mix import MixRule, select_clips
+
+    rule = MixRule.from_dict(body or {})
+    # 用独立 session 完成查询并立刻提取所需字段，避免 ORM 对象跨 session
+    async with db_session() as session:
+        selected = await select_clips(session, rule, seed=12345)
+        # 在 session 内提取纯数据
+        items = [
+            {
+                "order": sel.order,
+                "clip_id": sel.clip.id,
+                "song_id": sel.song.id,
+                "title": sel.song.title,
+                "artist": sel.song.artist,
+                "ratio": sel.clip.ratio,
+                "duration": sel.clip.duration,
+                "transition": sel.transition,
+            }
+            for sel in selected
+        ]
+    # 基于已提取数据计算总时长
+    total = sum(it["duration"] or 0 for it in items)
+    n_trans = sum(1 for it in items if it["transition"] != "none")
+    total = max(0.0, total - n_trans * rule.transition_duration)
+    return {
+        "items": items,
+        "count": len(items),
+        "total_duration": total,
+        "transition": rule.transition,
+        "transition_duration": rule.transition_duration,
+    }
+
+
+@router.post("/{pid}/preview")
+async def preview_project(pid: str) -> dict:
+    """针对已存在项目的预览。"""
+    from app.db.session import db_session
+    from app.services.mix import MixRule, select_clips
+
+    async with db_session() as session:
+        p = await session.get(MixProject, pid)
+        if not p:
+            raise HTTPException(404, "项目不存在")
+        rule_dict = json.loads(p.rule_json) if p.rule_json else {}
+        rule = MixRule.from_dict(rule_dict)
+        if not rule.ratio:
+            rule.ratio = p.ratio
+        selected = await select_clips(session, rule, seed=hash(pid) & 0xFFFFFFFF)
+        items = [
+            {
+                "order": sel.order,
+                "clip_id": sel.clip.id,
+                "song_id": sel.song.id,
+                "title": sel.song.title,
+                "artist": sel.song.artist,
+                "ratio": sel.clip.ratio,
+                "duration": sel.clip.duration,
+                "transition": sel.transition,
+            }
+            for sel in selected
+        ]
+    total = sum(it["duration"] or 0 for it in items)
+    n_trans = sum(1 for it in items if it["transition"] != "none")
+    total = max(0.0, total - n_trans * rule.transition_duration)
+    return {
+        "items": items,
+        "count": len(items),
+        "total_duration": total,
+    }
 
 
 @router.patch("/{pid}/items")

@@ -43,8 +43,9 @@ class SongImportLocalRequest(BaseModel):
     lrc_path: Optional[str] = Field(
         None, description="歌词文件路径；不填则自动探测同名 .lrc"
     )
-    copy: bool = Field(
-        True, description="是否把文件复制到 data/audio 统一管理（False 则用原路径）"
+    copy_file: bool = Field(
+        True, description="是否把文件复制到 data/audio 统一管理（False 则用原路径）",
+        alias="copy",
     )
 
 

@@ -49,6 +49,11 @@ class MixRule(BaseModel):
     # 数量限制
     max_count: Optional[int] = Field(None, ge=1, le=200)
     max_total_duration: Optional[float] = Field(None, ge=10, description="秒")
+    # 转场: none / fade / xfade
+    transition: str = Field("xfade", description="none / fade / xfade")
+    transition_duration: float = Field(0.5, ge=0, le=3, description="转场时长（秒）")
+    # 筛选条件里的 ratio（可选，缺省用项目 ratio）
+    ratio: Optional[str] = None
 
 
 class MixProjectCreate(BaseModel):

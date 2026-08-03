@@ -166,7 +166,7 @@ async def import_local_song(
 
     # 决定音频最终路径
     audio_dir = media_subdir("audio")
-    if body.copy:
+    if body.copy_file:
         dst_audio = audio_dir / f"{title}{src.suffix}".replace(":", "_")
         # 避免重名
         i = 1
@@ -186,7 +186,7 @@ async def import_local_song(
             lrc_path = str(candidate)
     lrc_final_path = None
     if lrc_path and os.path.exists(lrc_path):
-        if body.copy:
+        if body.copy_file:
             lrc_dir = media_subdir("lrc")
             dst_lrc = lrc_dir / f"{title}.lrc"
             shutil.copy2(lrc_path, dst_lrc)

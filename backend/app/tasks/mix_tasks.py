@@ -1,12 +1,19 @@
-"""混排拼接任务处理函数。
-
-阶段 0 占位，阶段 2 接入真实 concat + xfade。
-"""
+"""混排拼接任务处理函数。"""
 from __future__ import annotations
 
+import datetime as dt
+import json
+import uuid
 from typing import Any
 
+import sqlalchemy as sa
+
+from app.core.config import media_subdir
 from app.core.logging import get_logger
+from app.db.session import db_session
+from app.models import Clip, MixItem, MixProject, Song
+from app.models.job import JOB_RENDER_MIX
+from app.services.mix import MixRule, concat_clips, select_clips, total_duration
 from app.tasks.task_manager import task_manager
 
 logger = get_logger(__name__)
@@ -21,19 +28,116 @@ async def render_mix(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     project_id = payload["project_id"]
     logger.info("[render_mix %s] project=%s", job_id, project_id)
 
-    # 阶段 0 占位
-    # TODO 阶段2:
-    #   1. 读 MixProject.rule_json，调 mixer 生成 MixItem 列表
-    #   2. 校验各 Clip 同 ratio
-    #   3. ffmpeg concat demuxer 拼接（或 xfade 转场）
-    #   4. 落库 output_path / total_duration
-    await task_manager.update_progress(job_id, 0.3, "骨架实现：阶段 2 接入混排引擎")
+    # 标记项目进入 rendering
+    async with db_session() as s:
+        await s.execute(
+            sa.update(MixProject).where(MixProject.id == project_id)
+            .values(status="rendering", error=None)
+        )
+        await s.commit()
+
+    try:
+        result = await _do_render(job_id, project_id)
+    except Exception as e:
+        import traceback
+        err = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
+        logger.exception("[render_mix %s] 失败", job_id)
+        async with db_session() as s:
+            await s.execute(
+                sa.update(MixProject).where(MixProject.id == project_id)
+                .values(status="error", error=err[:1000])
+            )
+            await s.commit()
+        raise
+
+    # 更新项目
+    async with db_session() as s:
+        await s.execute(
+            sa.update(MixProject).where(MixProject.id == project_id).values(
+                status="ready",
+                output_path=result["output_path"],
+                total_duration=result["duration"],
+                clip_count=result["clip_count"],
+                error=None,
+            )
+        )
+        await s.commit()
+
+    return result
+
+
+async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
+    """实际混排逻辑。"""
+    # 1. 读项目 + 规则
+    async with db_session() as s:
+        proj = await s.get(MixProject, project_id)
+        if not proj:
+            raise ValueError(f"项目不存在: {project_id}")
+        rule_dict = json.loads(proj.rule_json) if proj.rule_json else {}
+        rule = MixRule.from_dict(rule_dict)
+        # 项目级 ratio 作为默认筛选 ratio
+        if not rule.ratio:
+            rule.ratio = proj.ratio
+
+    await task_manager.update_progress(job_id, 0.05, "筛选片段")
+
+    # 2. 选片
+    async with db_session() as s:
+        selected = await select_clips(s, rule, seed=hash(project_id) & 0xFFFFFFFF)
+
+    if not selected:
+        raise ValueError(
+            "没有匹配的已就绪片段。请先在「曲库」导入歌曲并在「片段」合成（宽高比需与项目一致）。"
+        )
+
+    logger.info("[render_mix %s] 选中 %d 个片段", job_id, len(selected))
+    await task_manager.update_progress(
+        job_id, 0.1, f"选中 {len(selected)} 个片段"
+    )
+
+    # 3. 落 MixItem（先清旧）
+    async with db_session() as s:
+        await s.execute(
+            sa.delete(MixItem).where(MixItem.project_id == project_id)
+        )
+        for sel in selected:
+            s.add(MixItem(
+                project_id=project_id,
+                clip_id=sel.clip.id,
+                order=sel.order,
+                transition=sel.transition,
+            ))
+        await s.commit()
+
+    # 4. 拼接
+    out_dir = media_subdir("outputs")
+    name_base = (proj.name or "mix")[:20]
+    for ch in '<>:"/\\|?*':
+        name_base = name_base.replace(ch, "_")
+    out_path = out_dir / f"{name_base}_{rule.ratio.replace(':', 'x')}_{uuid.uuid4().hex[:6]}.mp4"
+
+    def on_prog(p: float, msg: str = "") -> None:
+        import asyncio
+        asyncio.create_task(
+            task_manager.update_progress(job_id, 0.1 + p * 0.88, msg or "拼接中")
+        )
+
+    res = await concat_clips(
+        selected, out_path,
+        transition=rule.transition,
+        transition_dur=rule.transition_duration,
+        on_progress=on_prog,
+    )
+    if not res.success:
+        raise RuntimeError(f"拼接失败: {res.error}")
+
+    await task_manager.update_progress(job_id, 1.0, "完成")
     return {
-        "project_id": project_id,
-        "note": "阶段 0 占位实现",
+        "output_path": res.output_path,
+        "duration": res.duration,
+        "clip_count": res.clip_count,
     }
 
 
 def register() -> None:
-    from app.models.job import JOB_RENDER_MIX
     task_manager.register(JOB_RENDER_MIX, render_mix)

@@ -13,6 +13,10 @@ def _uuid_str() -> str:
     return uuid.uuid4().hex
 
 
+def _utcnow() -> dt.datetime:
+    return dt.datetime.utcnow()
+
+
 class Base(DeclarativeBase):
     """所有模型的基类。"""
 
@@ -27,16 +31,18 @@ class Base(DeclarativeBase):
 
 
 class TimestampMixin:
-    """创建/更新时间戳。"""
+    """创建/更新时间戳。
+
+    用 Python 端默认值（而非 server_default），避免 commit 后
+    SQLAlchemy 回读服务端生成值时触发同步 IO（async 上下文不允许）。
+    onupdate 也用 Python 端 callable。
+    """
 
     created_at: Mapped[dt.datetime] = mapped_column(
-        DateTime, server_default=func.current_timestamp(), nullable=False
+        DateTime, default=_utcnow, nullable=False
     )
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime,
-        server_default=func.current_timestamp(),
-        onupdate=func.current_timestamp(),
-        nullable=False,
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
     )
 
 
