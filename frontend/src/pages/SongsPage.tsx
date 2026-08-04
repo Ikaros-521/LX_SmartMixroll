@@ -39,6 +39,61 @@ export default function SongsPage() {
   const [selectedMetaKeys, setSelectedMetaKeys] = useState<string[]>([]);
   const [searchPreviewLoading, setSearchPreviewLoading] = useState(false);
 
+  // 网易云登录
+  const [neteaseLoggedIn, setNeteaseLoggedIn] = useState(false);
+  const [neteaseNickname, setNeteaseNickname] = useState('');
+  const [loginMode, setLoginMode] = useState<'phone' | 'cookie'>('phone');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginCookie, setLoginCookie] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  // 打开搜索弹窗时查询登录状态
+  const handleOpenSearch = () => {
+    setSearchOpen(true);
+    setSearchStep('input');
+    songsApi.neteaseStatus().then((res) => {
+      setNeteaseLoggedIn(res.logged_in);
+      setNeteaseNickname(res.info?.nickname || '');
+    }).catch(() => {});
+  };
+
+  const handleLogin = async () => {
+    setLoginLoading(true);
+    try {
+      const res = await songsApi.neteaseLogin({
+        phone: loginMode === 'phone' ? loginPhone : undefined,
+        password: loginMode === 'phone' ? loginPassword : undefined,
+        cookie: loginMode === 'cookie' ? loginCookie : undefined,
+      });
+      if (res.ok) {
+        setNeteaseLoggedIn(true);
+        setNeteaseNickname(res.nickname || '');
+        setLoginPhone('');
+        setLoginPassword('');
+        setLoginCookie('');
+        message.success(`登录成功: ${res.nickname}`);
+      } else {
+        message.error(res.error || '登录失败');
+      }
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await songsApi.neteaseLogout();
+      setNeteaseLoggedIn(false);
+      setNeteaseNickname('');
+      message.success('已登出');
+    } catch (e: any) {
+      message.error(e.message);
+    }
+  };
+
   // 本地导入弹窗
   const [importOpen, setImportOpen] = useState(false);
   const [importPath, setImportPath] = useState('');
@@ -238,7 +293,7 @@ export default function SongsPage() {
           ]}
           onChange={(v) => { setFilters((f) => ({ ...f, source: v })); setPage(1); }}
         />
-        <Button type="primary" onClick={() => setSearchOpen(true)}>
+        <Button type="primary" onClick={handleOpenSearch}>
           搜索/爬取
         </Button>
         <Button onClick={() => setImportOpen(true)}>导入本地</Button>
@@ -397,6 +452,95 @@ export default function SongsPage() {
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               ℹ️ 搜索后可在结果中选择需要下载的歌曲
             </Typography.Text>
+
+            {/* 网易云登录 */}
+            <div
+              style={{
+                borderTop: '1px solid #f0f0f0',
+                paddingTop: 12,
+                marginTop: 4,
+              }}
+            >
+              {neteaseLoggedIn ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span>
+                    🎵 已登录: <Tag color="green">{neteaseNickname}</Tag>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      (VIP歌曲可下载)
+                    </Typography.Text>
+                  </span>
+                  <Button size="small" danger onClick={handleLogout}>登出</Button>
+                </div>
+              ) : (
+                <div>
+                  <Typography.Text strong style={{ fontSize: 13 }}>
+                    🔐 登录网易云（下载VIP歌曲）
+                  </Typography.Text>
+                  <div style={{ marginTop: 8 }}>
+                    <Space style={{ marginBottom: 8 }}>
+                      <Button
+                        size="small"
+                        type={loginMode === 'phone' ? 'primary' : 'default'}
+                        onClick={() => setLoginMode('phone')}
+                      >
+                        手机号登录
+                      </Button>
+                      <Button
+                        size="small"
+                        type={loginMode === 'cookie' ? 'primary' : 'default'}
+                        onClick={() => setLoginMode('cookie')}
+                      >
+                        粘贴Cookie
+                      </Button>
+                    </Space>
+                    {loginMode === 'phone' ? (
+                      <Space direction="vertical" style={{ width: '100%' }}>
+                        <Input
+                          size="small"
+                          placeholder="手机号"
+                          value={loginPhone}
+                          onChange={(e) => setLoginPhone(e.target.value)}
+                        />
+                        <Input.Password
+                          size="small"
+                          placeholder="密码"
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          onPressEnter={handleLogin}
+                        />
+                      </Space>
+                    ) : (
+                      <div>
+                        <Input.TextArea
+                          size="small"
+                          rows={2}
+                          placeholder="从浏览器复制 Cookie: MUSIC_U=xxx; __csrf=xxx; ..."
+                          value={loginCookie}
+                          onChange={(e) => setLoginCookie(e.target.value)}
+                        />
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                          打开 music.163.com 登录后，F12 → Application → Cookies → 复制 MUSIC_U 等关键字段
+                        </Typography.Text>
+                      </div>
+                    )}
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={loginLoading}
+                      onClick={handleLogin}
+                      style={{ marginTop: 8 }}
+                      disabled={
+                        loginMode === 'phone'
+                          ? !loginPhone || !loginPassword
+                          : !loginCookie.trim()
+                      }
+                    >
+                      登录
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
           </Space>
         ) : (
           <div>

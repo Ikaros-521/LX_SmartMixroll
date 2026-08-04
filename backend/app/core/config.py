@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # NeteaseCloudMusicApi 本地 Node 服务地址
     NETEASE_API_BASE: str = "http://localhost:3000"
     NETEASE_API_ENABLED: bool = True
+    # 网易云 Cookie 持久化路径（登录后自动保存，重启后自动加载）
+    NETEASE_COOKIE_PATH: str = "data/netease_cookie.json"
     # yt-dlp 兜底
     YTDLP_ENABLED: bool = True
     # 本地导入始终可用
@@ -107,6 +109,13 @@ class Settings(BaseSettings):
         p = p.resolve()
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    @property
+    def netease_cookie_file(self) -> Path:
+        p = Path(self.NETEASE_COOKIE_PATH)
+        if not p.is_absolute():
+            p = BACKEND_DIR / p
+        return p.resolve()
 
     @property
     def cors_origins(self) -> List[str]:

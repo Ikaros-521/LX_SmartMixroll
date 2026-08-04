@@ -11,6 +11,7 @@ from app.schemas.mix import (
     RenderClipRequest,
 )
 from app.schemas.song import (
+    NeteaseLoginRequest,
     SongBase,
     SongDownloadBatchRequest,
     SongFilter,
@@ -36,6 +37,7 @@ __all__ = [
     "JobProgressEvent",
     "SongBase",
     "SongSearchRequest",
+    "NeteaseLoginRequest",
     "SongSearchPreviewRequest",
     "SongDownloadBatchRequest",
     "SongImportLocalRequest",

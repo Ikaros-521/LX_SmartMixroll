@@ -72,6 +72,13 @@ class SongDownloadBatchRequest(BaseModel):
     songs: list[dict] = Field(..., description="勾选的歌曲元数据列表")
 
 
+class NeteaseLoginRequest(BaseModel):
+    """网易云登录请求。"""
+    phone: str = Field("", description="手机号（手机+密码登录时必填）")
+    password: str = Field("", description="密码（明文）")
+    cookie: str = Field("", description="Cookie 字符串（从浏览器复制，与手机+密码二选一）")
+
+
 class SongFilter(BaseModel):
     """曲库筛选条件。"""
     keyword: Optional[str] = None

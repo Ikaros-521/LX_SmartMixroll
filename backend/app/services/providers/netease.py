@@ -1,19 +1,21 @@
 """网易云音乐 Provider。
 
 直连网易云公开 API（无需 Node 服务），用 httpx 异步请求。
-覆盖：搜索 / 歌曲详情 / 歌词(LRC) / 音频下载。
+覆盖：搜索 / 歌曲详情 / 歌词(LRC) / 音频下载 / 账号登录。
 
 合规说明：仅用于个人学习与本地使用。下载音频需有合法授权。
 """
 from __future__ import annotations
 
-import asyncio
+import hashlib
+import json
 import os
 from pathlib import Path
 from typing import Optional
 
 import httpx
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.services.providers.base import (
     DownloadResult,
@@ -36,22 +38,203 @@ TIMEOUT = 15.0
 
 
 class NeteaseProvider:
-    """网易云 Provider（纯 httpx，无外部服务依赖）。"""
+    """网易云 Provider（纯 httpx，无外部服务依赖）。
+
+    支持 Cookie 持久化：登录后自动保存到文件，重启后自动加载。
+    登录后可以获取 VIP 歌曲的音频 URL。
+    """
 
     name = "netease"
 
     def __init__(self) -> None:
         self._client: Optional[httpx.AsyncClient] = None
+        self._cookies: dict[str, str] = {}
+        self._login_info: Optional[dict] = None  # 登录用户信息
+        self._load_cookies()
 
+    # ---------- Cookie 持久化 ----------
+    @property
+    def is_logged_in(self) -> bool:
+        """是否已登录（有有效 Cookie）。"""
+        return bool(self._cookies.get("MUSIC_U"))
+
+    @property
+    def login_info(self) -> Optional[dict]:
+        """已登录用户的昵称等信息。"""
+        return self._login_info
+
+    def _cookie_file(self) -> Path:
+        return settings.netease_cookie_file
+
+    def _load_cookies(self) -> None:
+        """从文件加载 Cookie。"""
+        cf = self._cookie_file()
+        if cf.exists():
+            try:
+                data = json.loads(cf.read_text(encoding="utf-8"))
+                self._cookies = data.get("cookies", {})
+                self._login_info = data.get("login_info")
+                if self._cookies.get("MUSIC_U"):
+                    logger.info("网易云 Cookie 已加载 (uid=%s)",
+                                self._login_info.get("userId") if self._login_info else "?")
+            except Exception as e:
+                logger.warning("加载网易云 Cookie 失败: %s", e)
+                self._cookies = {}
+                self._login_info = None
+
+    def _save_cookies(self) -> None:
+        """保存 Cookie 到文件。"""
+        cf = self._cookie_file()
+        cf.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cf.write_text(
+                json.dumps({
+                    "cookies": self._cookies,
+                    "login_info": self._login_info,
+                }, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            logger.info("网易云 Cookie 已保存")
+        except Exception as e:
+            logger.warning("保存网易云 Cookie 失败: %s", e)
+
+    # ---------- 登录 / 登出 ----------
+    async def login(self, phone: str, password: str) -> dict:
+        """手机号 + 密码登录。
+
+        返回 {"ok": true, "nickname": "..."} 或 {"ok": false, "error": "..."}
+        """
+        # MD5 密码（网易云要求）
+        md5_pw = hashlib.md5(password.encode()).hexdigest()
+
+        cli = await self._get_client()
+        try:
+            r = await cli.post(
+                "/api/login/cellphone",
+                data={"phone": phone, "password": md5_pw, "rememberLogin": "true"},
+            )
+            data = r.json()
+        except Exception as e:
+            logger.error("登录请求失败: %s", e)
+            return {"ok": False, "error": f"登录请求失败: {e}"}
+
+        code = data.get("code")
+        if code == 200:
+            # 提取 Cookie
+            self._extract_cookies_from_response(r)
+            # 提取用户信息
+            profile = data.get("profile") or {}
+            account = data.get("account") or {}
+            self._login_info = {
+                "userId": account.get("id") or profile.get("userId"),
+                "nickname": profile.get("nickname", phone),
+                "vipType": profile.get("vipType", 0),
+            }
+            self._save_cookies()
+            # 重建 client 以应用新 cookie
+            await self._reset_client()
+            logger.info("网易云登录成功: %s (vipType=%s)",
+                        self._login_info.get("nickname"), self._login_info.get("vipType"))
+            return {"ok": True, "nickname": self._login_info.get("nickname")}
+        elif code == 501:
+            return {"ok": False, "error": "账号不存在，请检查手机号"}
+        elif code == 502:
+            return {"ok": False, "error": "密码错误"}
+        elif code == 503:
+            return {"ok": False, "error": "需要验证码，请在浏览器中登录 music.163.com 后手动粘贴 Cookie"}
+        else:
+            msg = data.get("message") or data.get("msg") or f"错误码: {code}"
+            return {"ok": False, "error": f"登录失败: {msg}"}
+
+    async def login_with_cookie(self, cookie_str: str) -> dict:
+        """直接使用 Cookie 字符串登录（从浏览器复制）。
+
+        cookie_str 格式: "MUSIC_U=xxx; __csrf=xxx; ..."
+        返回 {"ok": true, "nickname": "..."}
+        """
+        # 解析 cookie 字符串
+        new_cookies: dict[str, str] = {}
+        for part in cookie_str.split(";"):
+            part = part.strip()
+            if "=" in part:
+                k, v = part.split("=", 1)
+                new_cookies[k.strip()] = v.strip()
+
+        if not new_cookies.get("MUSIC_U"):
+            return {"ok": False, "error": "Cookie 中未找到 MUSIC_U，请确认已登录 music.163.com"}
+
+        self._cookies = new_cookies
+        await self._reset_client()
+
+        # 用 Cookie 获取用户信息来验证
+        try:
+            info = await self._get_login_status()
+            if info:
+                self._login_info = info
+                self._save_cookies()
+                logger.info("网易云 Cookie 登录成功: %s", info.get("nickname"))
+                return {"ok": True, "nickname": info.get("nickname", "未知")}
+            else:
+                self._cookies = {}
+                self._login_info = None
+                return {"ok": False, "error": "Cookie 无效或已过期，请重新获取"}
+        except Exception as e:
+            self._cookies = {}
+            self._login_info = None
+            return {"ok": False, "error": f"Cookie 验证失败: {e}"}
+
+    async def logout(self) -> None:
+        """登出，清除 Cookie。"""
+        self._cookies = {}
+        self._login_info = None
+        cf = self._cookie_file()
+        if cf.exists():
+            try:
+                cf.unlink()
+            except Exception:
+                pass
+        await self._reset_client()
+        logger.info("网易云已登出")
+
+    async def _get_login_status(self) -> Optional[dict]:
+        """通过 /api/nuser/account/get 获取登录状态。"""
+        cli = await self._get_client()
+        try:
+            r = await cli.get("/api/nuser/account/get")
+            data = r.json()
+            if data.get("code") == 200:
+                profile = data.get("profile") or {}
+                account = data.get("account") or {}
+                return {
+                    "userId": account.get("id") or profile.get("userId"),
+                    "nickname": profile.get("nickname", "?"),
+                    "vipType": profile.get("vipType", 0),
+                }
+        except Exception as e:
+            logger.warning("获取登录状态失败: %s", e)
+        return None
+
+    def _extract_cookies_from_response(self, resp: httpx.Response) -> None:
+        """从响应头提取 Set-Cookie。"""
+        for cookie in resp.cookies.jar:
+            self._cookies[cookie.name] = cookie.value
+
+    # ---------- HTTP Client ----------
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 base_url=BASE_URL,
                 headers=DEFAULT_HEADERS,
+                cookies=self._cookies,
                 timeout=TIMEOUT,
                 follow_redirects=True,
             )
         return self._client
+
+    async def _reset_client(self) -> None:
+        if self._client and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def close(self) -> None:
         if self._client and not self._client.is_closed:
@@ -136,6 +319,7 @@ class NeteaseProvider:
         """获取音频下载 URL。
 
         注意：部分歌曲需 VIP/付费，无授权时可能返回 None 或加密链接。
+        登录 VIP 账号后可获取高品质音频。
         """
         cli = await self._get_client()
         try:
@@ -154,9 +338,12 @@ class NeteaseProvider:
         if not urls:
             return None
         url = urls[0].get("url")
+        fee = urls[0].get("fee", 0)
         if url:
             logger.debug("获取音频URL: id=%s fee=%s size=%s",
-                         song_id, urls[0].get("fee"), urls[0].get("size"))
+                         song_id, fee, urls[0].get("size"))
+        elif fee == 1:
+            logger.info("VIP歌曲需要登录: id=%s", song_id)
         return url
 
     # ---------- 下载 ----------
@@ -178,9 +365,12 @@ class NeteaseProvider:
             if not ok:
                 audio_path = None
         if not audio_path:
+            hint = ""
+            if not self.is_logged_in:
+                hint = "（提示：登录网易云账号后可下载 VIP 歌曲）"
             return DownloadResult(
                 meta=meta, audio_path="", success=False,
-                error="无法获取音频URL（可能需要VIP/付费授权，或接口限流）",
+                error=f"无法获取音频URL（可能需要VIP/付费授权，或接口限流）{hint}",
             )
 
         # 2. 下载歌词（失败不影响音频）
