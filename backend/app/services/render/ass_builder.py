@@ -42,11 +42,19 @@ def _ass_color(hex_color: str, alpha: int = 0) -> str:
         "white": "FFFFFF", "black": "000000", "red": "FF0000",
         "green": "00FF00", "blue": "0000FF", "yellow": "FFFF00",
     }
-    c = hex_color.lstrip("#").lstrip("0x")
+    c = (hex_color or "").strip()
     if c.lower() in named:
         c = named[c.lower()]
-    if len(c) != 6:
-        c = "FFFFFF"
+    else:
+        # 只剥单个可选前缀。注意：不能用 lstrip("0x")——lstrip 的入参是
+        # 「字符集合」而非「前缀字符串」，会把 "000000"(黑色) 这样的合法
+        # hex 开头所有 0 一起删掉，导致变成空串，进而触发 fallback 变白。
+        if c.startswith("#"):
+            c = c[1:]
+        elif c.lower().startswith("0x"):
+            c = c[2:]
+        if len(c) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in c):
+            c = "FFFFFF"
     r, g, b = c[0:2], c[2:4], c[4:6]
     return f"&H{alpha:02X}{b}{g}{r}"
 
