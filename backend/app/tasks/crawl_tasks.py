@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from app.core.logging import get_logger
 from app.db.session import db_session
-from app.models import Song
+from app.models import Song, Wallpaper
 from app.tasks.task_manager import TaskManager, task_manager
 
 logger = get_logger(__name__)
