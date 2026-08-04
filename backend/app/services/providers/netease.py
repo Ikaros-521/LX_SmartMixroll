@@ -265,7 +265,9 @@ class NeteaseProvider:
         for s in songs:
             artists = s.get("artists") or s.get("ar") or []
             artist_name = artists[0]["name"] if artists else None
-            result.append(SongMeta(
+            # 有些歌曲在搜索结果里直接带了试听片段 URL（30s 免费片段）
+            preview_url = s.get("mp3Url") or None
+            meta = SongMeta(
                 source="netease",
                 source_id=str(s["id"]),
                 title=s.get("name", ""),
@@ -273,7 +275,11 @@ class NeteaseProvider:
                 album=(s.get("album") or s.get("al") or {}).get("name"),
                 duration=(s.get("duration") or 0) / 1000.0 if s.get("duration") else None,
                 heat=int(s.get("popularity", 0)),
-            ))
+            )
+            # 如果搜索结果自带试听 URL，存到 tags 里以便前端使用
+            if preview_url:
+                meta.tags = [f"preview_url:{preview_url}"]
+            result.append(meta)
         logger.info("网易云搜索 '%s' -> %d 首", keyword, len(result))
         return result
 
@@ -316,20 +322,36 @@ class NeteaseProvider:
 
     # ---------- 音频 URL ----------
     async def get_audio_url(self, song_id: str) -> Optional[str]:
-        """获取音频下载 URL。
+        """获取音频试听/下载 URL。
 
-        注意：部分歌曲需 VIP/付费，无授权时可能返回 None 或加密链接。
-        登录 VIP 账号后可获取高品质音频。
+        策略：
+        1. 先用公开直链（无需登录，免费歌曲可直接播放 128kbps）
+        2. 已登录时用 API 获取高品质 URL（VIP 歌曲也能拿到）
+
+        直链格式：https://music.163.com/song/media/outer/url?id={id}.mp3
         """
+        # 如果已登录，优先用 API 获取高品质 URL
+        if self.is_logged_in:
+            url = await self._get_audio_url_api(song_id)
+            if url:
+                return url
+
+        # 公开直链：免费歌曲都可以直接播放（128kbps，无需登录）
+        direct_url = f"https://music.163.com/song/media/outer/url?id={song_id}.mp3"
+        logger.debug("使用公开直链: id=%s", song_id)
+        return direct_url
+
+    async def _get_audio_url_api(self, song_id: str) -> Optional[str]:
+        """通过 API 获取音频 URL（需登录，支持 VIP 歌曲）。"""
         cli = await self._get_client()
         try:
             r = await cli.get(
                 "/api/song/enhance/player/url/v1",
-                params={"ids": f"[{song_id}]", "level": "standard", "encodeType": "aac"},
+                params={"ids": f"[{song_id}]", "level": "higher", "encodeType": "mp3"},
             )
             data = r.json()
         except Exception as e:
-            logger.warning("获取音频URL失败 id=%s: %s", song_id, e)
+            logger.warning("API获取音频URL失败 id=%s: %s", song_id, e)
             return None
 
         if data.get("code") != 200:
@@ -340,11 +362,10 @@ class NeteaseProvider:
         url = urls[0].get("url")
         fee = urls[0].get("fee", 0)
         if url:
-            logger.debug("获取音频URL: id=%s fee=%s size=%s",
-                         song_id, fee, urls[0].get("size"))
-        elif fee == 1:
-            logger.info("VIP歌曲需要登录: id=%s", song_id)
-        return url
+            br = urls[0].get("br", 0)
+            logger.info("API获取音频URL: id=%s fee=%s br=%s", song_id, fee, br)
+            return url
+        return None
 
     # ---------- 下载 ----------
     async def download(self, meta: SongMeta, dest_dir: str) -> DownloadResult:

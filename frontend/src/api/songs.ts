@@ -79,4 +79,9 @@ export const songsApi = {
 
   neteaseLogout: () =>
     api.post<{ ok: boolean }>('/songs/netease/logout').then((r) => r.data),
+
+  previewUrl: (source: string, sourceId: string) =>
+    api
+      .get<{ url: string }>('/songs/preview-url', { params: { source, source_id: sourceId } })
+      .then((r) => r.data),
 };
