@@ -171,12 +171,11 @@ async def import_local_wallpaper(
       - copy: 是否复制到 data/wallpapers（默认 True）
     """
     import os
-    import os.path as op
     import shutil
     from pathlib import Path
 
     from app.core.config import media_subdir
-    from app.tasks.ffmpeg import probe_duration
+    from app.tasks.ffmpeg import probe_media_info
 
     file_path = body.get("file_path")
     if not file_path or not os.path.exists(file_path):
@@ -196,15 +195,82 @@ async def import_local_wallpaper(
     else:
         local_path = file_path
 
-    duration = await probe_duration(local_path)
+    # 一次性探测分辨率 + 时长 + 类型（视频/图片）
+    info = await probe_media_info(local_path)
     wp = Wallpaper(
         source="local",
         url=None,
         local_path=local_path,
-        duration=duration,
+        duration=info.duration,
+        width=info.width,
+        height=info.height,
         theme=body.get("theme"),
         status="ready",
     )
     session.add(wp)
     await session.commit()
     return _serialize(wp)
+
+
+@router.post("/backfill-meta")
+async def backfill_wallpaper_meta(
+    body: dict | None = None, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """回填存量素材缺失的像素信息（width/height/duration）。
+
+    扫描 status=ready 且 local_path 存在但 width/height 为空的素材，
+    重新探测本地文件并写入。便于合成时按分辨率匹配素材。
+
+    body 可选:
+      - ids: 仅回填指定 id 列表（不传则扫描全部缺信息的）
+      - limit: 最多处理多少条（默认 500）
+    """
+    import os
+
+    from app.tasks.ffmpeg import probe_media_info
+
+    body = body or {}
+    ids = body.get("ids")
+    limit = int(body.get("limit", 500))
+
+    q = select(Wallpaper).where(
+        Wallpaper.status == "ready",
+        Wallpaper.local_path.isnot(None),
+    ).where(
+        (Wallpaper.width.is_(None)) | (Wallpaper.height.is_(None))
+    )
+    if ids:
+        q = q.where(Wallpaper.id.in_(ids))
+    q = q.limit(limit)
+
+    rows = (await session.execute(q)).scalars().all()
+    updated, missing, failed = [], [], []
+
+    for w in rows:
+        if not w.local_path or not os.path.exists(w.local_path):
+            missing.append(w.id)
+            continue
+        try:
+            info = await probe_media_info(w.local_path)
+        except Exception:  # noqa: BLE001
+            failed.append(w.id)
+            continue
+        if info.width is None and info.height is None:
+            failed.append(w.id)
+            continue
+        w.width = info.width
+        w.height = info.height
+        if info.duration is not None:
+            w.duration = info.duration
+        updated.append({"id": w.id, "width": w.width, "height": w.height})
+
+    if updated:
+        await session.commit()
+
+    return {
+        "updated": updated,
+        "missing": missing,   # 本地文件丢失
+        "failed": failed,     # 探测失败
+        "total": len(rows),
+        "ok": True,
+    }

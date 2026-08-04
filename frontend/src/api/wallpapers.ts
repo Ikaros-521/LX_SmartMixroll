@@ -57,4 +57,16 @@ export const wallpapersApi = {
     api
       .post<Wallpaper>('/wallpapers/import-local', data)
       .then((r) => r.data),
+
+  /** 回填缺失的像素信息（width/height/duration）给存量素材 */
+  backfillMeta: (ids?: string[], limit = 500) =>
+    api
+      .post<{
+        updated: { id: string; width: number; height: number }[];
+        missing: string[];
+        failed: string[];
+        total: number;
+        ok: boolean;
+      }>('/wallpapers/backfill-meta', { ids, limit })
+      .then((r) => r.data),
 };

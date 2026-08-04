@@ -190,9 +190,13 @@ async def _probe_duration(path: str) -> Optional[float]:
         stdout, stderr = await proc.communicate()
         if proc.returncode == 0:
             out = stdout.decode().strip()
-            if out:
-                return float(out)
-            logger.warning("ffprobe 输出为空 (returncode=0), path=%s", path)
+            if out and out.upper() != "N/A":
+                try:
+                    return float(out)
+                except ValueError:
+                    logger.warning("ffprobe 时长解析失败 out=%r, path=%s", out, path)
+            else:
+                logger.warning("ffprobe 输出为空或 N/A (returncode=0), path=%s", path)
         else:
             err_text = stderr.decode(errors="ignore").strip()
             logger.warning(
@@ -254,10 +258,13 @@ async def _probe_duration_sync_fallback(cmd: list[str], path: str) -> Optional[f
         rc, stdout, stderr_text = await asyncio.to_thread(_sync_run, cmd)
         if rc == 0:
             out = stdout.strip()
-            if out:
-                dur = float(out)
-                logger.info("同步 ffprobe 成功: %.2fs, path=%s", dur, path)
-                return dur
+            if out and out.upper() != "N/A":
+                try:
+                    dur = float(out)
+                    logger.info("同步 ffprobe 成功: %.2fs, path=%s", dur, path)
+                    return dur
+                except ValueError:
+                    logger.warning("同步 ffprobe 时长解析失败 out=%r, path=%s", out, path)
         logger.warning("同步 ffprobe 失败 rc=%s, stderr=%s, path=%s",
                        rc, stderr_text[-300:], path)
     except Exception as e:  # noqa: BLE001
@@ -418,3 +425,184 @@ async def _run_ffmpeg_sync(
 
 async def probe_duration(path: str) -> Optional[float]:
     return await _probe_duration(path)
+
+
+# --------------------------------------------------------------------------- #
+# 媒体信息探测（分辨率 + 时长 + 类型）
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class MediaInfo:
+    """探测到的媒体信息。任一字段探测失败为 None。"""
+    width: Optional[int] = None
+    height: Optional[int] = None
+    duration: Optional[float] = None
+    # media_type: "video" / "image" / None（无法判定）
+    media_type: Optional[str] = None
+
+
+def _run_ffprobe_sync(cmd: list[str]) -> tuple[int, str, str]:
+    """同步执行 ffprobe（Windows 中文路径兜底）。"""
+    return _sync_run(cmd)
+
+
+async def probe_media_info(path: str) -> MediaInfo:
+    """一次性探测媒体的分辨率 / 时长 / 类型。
+
+    复用 _probe_duration 的三层降级思路（asyncio ffprobe → ffmpeg -i → 同步兜底），
+    尽量一次 ffprobe 调用拿到全部信息，失败再逐项回退。
+
+    对视频和图片都适用（图片无 duration，但能拿到 width/height）。
+    """
+    info = MediaInfo()
+    if not path or not os.path.exists(path):
+        logger.warning("probe_media_info 路径无效或不存在: %s", path)
+        return info
+
+    # 时长优先复用成熟的 _probe_duration
+    info.duration = await _probe_duration(path)
+
+    # ---------- 一次 ffprobe 同时拿 codec + 宽高（不用 -count_frames，对 pipe 格式更稳） ----------
+    ffprobe_bin = _which_bin("ffprobe", settings.FFPROBE_BIN)
+    cmd = [
+        ffprobe_bin,
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name,width,height",
+        "-of", "csv=p=0",
+        path,
+    ]
+
+    width_height: Optional[tuple[int, int]] = None
+    codec_name: Optional[str] = None
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        if proc.returncode == 0:
+            codec_name, width_height = _parse_probe_stream(stdout.decode())
+    except NotImplementedError:
+        logger.info("probe_media_info 异步子进程不可用，切换同步兜底。")
+        try:
+            rc, out, _ = await asyncio.to_thread(_run_ffprobe_sync, cmd)
+            if rc == 0:
+                codec_name, width_height = _parse_probe_stream(out)
+        except FileNotFoundError as e:
+            logger.warning("ffprobe 未找到: %s", e)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("同步 ffprobe 异常 (%s): %s", type(e).__name__, e)
+    except FileNotFoundError as e:
+        logger.warning(
+            "ffprobe 可执行文件未找到: bin=%s (resolved=%s), err=%s",
+            settings.FFPROBE_BIN, ffprobe_bin, e,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("probe_media_info ffprobe 异常 (%s): %s", type(e).__name__, e)
+
+    # ---------- 兜底：ffmpeg -i 从 stderr 解析分辨率 ----------
+    if width_height is None:
+        width_height, codec_name = await _wh_from_ffmpeg_dump(path)
+
+    # ---------- 判定 media_type（优先用 codec，其次后缀） ----------
+    is_image = _codec_is_image(codec_name)
+    if is_image is None:
+        ext = os.path.splitext(path)[1].lower()
+        if ext in {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif", ".tiff"}:
+            is_image = True
+        elif ext in {".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv", ".ts", ".m4v"}:
+            is_image = False
+
+    if width_height is not None:
+        info.width, info.height = width_height
+    info.media_type = "image" if is_image else ("video" if is_image is False else None)
+
+    return info
+
+
+# 已知图片编解码（ffprobe codec_name）
+_IMAGE_CODECS = {
+    "png", "mjpeg", "jpeg", "bmp", "webp", "gif", "tiff",
+}
+
+
+def _codec_is_image(codec: Optional[str]) -> Optional[bool]:
+    """根据 codec_name 判断是否图片。无法判断返回 None。"""
+    if not codec:
+        return None
+    return codec.lower() in _IMAGE_CODECS
+
+
+def _parse_probe_stream(text: str) -> tuple[Optional[str], Optional[tuple[int, int]]]:
+    """解析 ffprobe csv 输出。
+
+    形如 'h264,640,360' 或 'png,1920,1080'（codec,width,height）。
+    返回 (codec_name, (width, height))。
+    """
+    text = text.strip()
+    if not text:
+        return None, None
+    first = text.splitlines()[0].strip()
+    parts = [p.strip() for p in first.split(",")]
+    codec = parts[0] if parts and parts[0] else None
+    # 去掉 codec 后，剩下应该是两个数字 width,height
+    nums = [p for p in parts[1:] if p.isdigit()]
+    wh: Optional[tuple[int, int]] = None
+    if len(nums) >= 2:
+        try:
+            wh = (int(nums[0]), int(nums[1]))
+        except ValueError:
+            wh = None
+    return codec, wh
+
+
+async def _wh_from_ffmpeg_dump(path: str) -> tuple[Optional[tuple[int, int]], Optional[str]]:
+    """用 ffmpeg -i 从 stderr 解析分辨率和 codec（兜底）。
+
+    返回 ((width, height), codec_name)。
+    """
+    ffmpeg_bin = _which_bin("ffmpeg", settings.FFMPEG_BIN)
+    cmd = [ffmpeg_bin, "-i", path]
+    # ffmpeg -i 不带输出会以非 0 退出，但 stderr 信息齐全
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        text = stderr.decode(errors="ignore")
+        return _extract_wh_from_dump(text)
+    except NotImplementedError:
+        try:
+            _, _, stderr_text = await asyncio.to_thread(_sync_run, cmd)
+            return _extract_wh_from_dump(stderr_text)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("同步 ffmpeg -i 解析分辨率异常 (%s): %s", type(e).__name__, e)
+    except FileNotFoundError as e:
+        logger.warning("ffmpeg 未找到: %s", e)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_wh_from_ffmpeg_dump 异常 (%s): %s", type(e).__name__, e)
+    return None, None
+
+
+# 匹配 ffmpeg stderr 中 "Stream ... Video: h264, ..., 1920x1080 [..]"
+_RE_DUMP = re.compile(r"Video:\s*([\w/]+)[^,]*,.*?(\d{2,5})x(\d{2,5})[,\s]")
+
+
+def _extract_wh_from_dump(text: str) -> tuple[Optional[tuple[int, int]], Optional[str]]:
+    m = _RE_DUMP.search(text)
+    if not m:
+        return None, None
+    try:
+        wh = (int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        wh = None
+    codec = m.group(1)
+    # dump 里的 codec 可能带像素格式后缀，取第一段
+    codec = codec.split("/")[0] if codec else None
+    return wh, codec
