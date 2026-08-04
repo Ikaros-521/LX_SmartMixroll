@@ -18,6 +18,7 @@ from app.db.base import Base, PKMixin, TimestampMixin
 JOB_CRAWL_SONG = "crawl_song"
 JOB_DOWNLOAD_SONGS = "download_songs"
 JOB_CRAWL_WALLPAPER = "crawl_wallpaper"
+JOB_DOWNLOAD_WALLPAPERS = "download_wallpapers"
 JOB_RENDER_CLIP = "render_clip"
 JOB_RENDER_MIX = "render_mix"
 JOB_PIPELINE = "pipeline"

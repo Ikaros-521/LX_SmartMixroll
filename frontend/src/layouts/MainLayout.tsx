@@ -25,7 +25,7 @@ const menuItems = [
   {
     key: '/wallpapers',
     icon: <PictureOutlined />,
-    label: <Link to="/wallpapers">壁纸库</Link>,
+    label: <Link to="/wallpapers">素材库</Link>,
   },
   {
     key: '/templates',
@@ -99,7 +99,7 @@ export default function MainLayout() {
         <Content style={{ overflow: 'auto' }}>
           <div className="page-container">
             <div className="compliance-banner">
-              ⚠️ 本工具仅供个人学习与本地使用。音乐/壁纸版权归原权利人所有，
+              ⚠️ 本工具仅供个人学习与本地使用。音乐/素材版权归原权利人所有，
               公开分发生成的视频前请务必取得相应版权授权。
             </div>
             <Outlet />

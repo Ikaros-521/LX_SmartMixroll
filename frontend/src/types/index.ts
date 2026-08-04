@@ -50,6 +50,20 @@ export interface Wallpaper {
   created_at: string | null;
 }
 
+// 素材搜索/下载通用元数据（对应后端 MaterialMeta）
+export interface MaterialMeta {
+  source: string;
+  source_id: string;
+  media_type: 'image' | 'video';
+  url: string;
+  cover_url: string;
+  width: number;
+  height: number;
+  duration: number | null;
+  tags: string[];
+  theme: string | null;
+}
+
 export interface TemplateLayout {
   [ratio: string]: {
     resolution: [number, number];

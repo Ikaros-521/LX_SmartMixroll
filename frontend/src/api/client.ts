@@ -18,7 +18,8 @@ api.interceptors.response.use(
 export const JOB_TYPE_LABEL: Record<string, string> = {
   crawl_song: '爬取音乐',
   download_songs: '下载音乐',
-  crawl_wallpaper: '爬取壁纸',
+  crawl_wallpaper: '爬取素材',
+  download_wallpapers: '下载素材',
   render_clip: '合成片段',
   render_mix: '混排拼接',
   pipeline: '流水线',
