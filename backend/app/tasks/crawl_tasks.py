@@ -149,6 +149,138 @@ async def crawl_songs(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def download_songs(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """批量下载用户勾选的歌曲（搜索已在预览阶段完成）。
+
+    payload:
+      - songs: list[dict] — SongMeta 序列化列表
+    """
+    songs_data: list[dict] = payload.get("songs", [])
+    if not songs_data:
+        return {"downloaded": 0, "skipped": 0, "failed": 0, "error": "未提供歌曲列表"}
+
+    from app.core.config import media_subdir
+    from app.services.providers import get_provider
+
+    audio_dir = media_subdir("audio")
+    downloaded = 0
+    skipped = 0
+    failed = 0
+    new_song_ids: list[str] = []
+
+    # 按 source 分组获取 provider（支持多源混合下载）
+    providers: dict[str, Any] = {}
+
+    for i, meta_dict in enumerate(songs_data):
+        pct = (i / max(1, len(songs_data))) * 0.9
+        source = meta_dict.get("source", "netease")
+        source_id = meta_dict.get("source_id", "")
+        title = meta_dict.get("title", "未知")
+
+        # 获取或缓存 provider
+        if source not in providers:
+            providers[source] = get_provider(source)
+        provider = providers[source]
+        if provider is None:
+            failed += 1
+            logger.warning("[download_songs] 未知音乐源: %s", source)
+            continue
+
+        await task_manager.update_progress(
+            job_id, pct, f"下载 [{i+1}/{len(songs_data)}] {title}"
+        )
+
+        async with db_session() as s:
+            # 去重：同 source+source_id 不重复
+            existing = await s.execute(
+                sa.select(Song).where(
+                    Song.source == source, Song.source_id == source_id
+                ).limit(1)
+            )
+            existing_song = existing.scalar_one_or_none()
+
+            if existing_song:
+                if existing_song.status == "ready" and existing_song.audio_path:
+                    skipped += 1
+                    await task_manager.update_progress(
+                        job_id, pct, f"跳过已存在: {title}"
+                    )
+                    continue
+                song = existing_song
+            else:
+                song = Song(
+                    source=source,
+                    source_id=source_id,
+                    title=title,
+                    artist=meta_dict.get("artist"),
+                    album=meta_dict.get("album"),
+                    duration=meta_dict.get("duration"),
+                    cover_url=meta_dict.get("cover_url"),
+                    heat=meta_dict.get("heat", 0),
+                    tags=json.dumps(meta_dict.get("tags", []), ensure_ascii=False)
+                    if meta_dict.get("tags") else None,
+                    status="pending",
+                )
+                s.add(song)
+                await s.commit()
+                await s.refresh(song)
+
+            new_song_ids.append(song.id)
+
+            # 构建 SongMeta 对象用于下载
+            from app.services.providers.base import SongMeta
+            meta = SongMeta(
+                source=source,
+                source_id=source_id,
+                title=title,
+                artist=meta_dict.get("artist"),
+                album=meta_dict.get("album"),
+                duration=meta_dict.get("duration"),
+                cover_url=meta_dict.get("cover_url"),
+                heat=meta_dict.get("heat", 0),
+                tags=meta_dict.get("tags", []),
+            )
+
+            # 下载
+            try:
+                result = await provider.download(meta, str(audio_dir))
+                if result.success and result.audio_path:
+                    song.audio_path = result.audio_path
+                    song.lrc_path = result.lrc_path
+                    song.lrc_format = result.lrc_format
+                    song.duration = result.meta.duration or song.duration
+                    song.album = result.meta.album or song.album
+                    song.cover_url = result.meta.cover_url or song.cover_url
+                    song.status = "ready"
+                    song.error = None
+                    downloaded += 1
+                    logger.info("[download_songs] ✓ %s - %s", title, meta_dict.get("artist"))
+                else:
+                    song.status = "error"
+                    song.error = (result.error or "下载失败")[:500]
+                    failed += 1
+                    logger.warning("[download_songs] ✗ %s: %s", title, result.error)
+            except Exception as e:
+                song.status = "error"
+                song.error = f"{type(e).__name__}: {e}"[:500]
+                failed += 1
+                logger.exception("[download_songs] 下载异常: %s", title)
+
+            await s.commit()
+
+    await task_manager.update_progress(job_id, 1.0, "完成")
+
+    logger.info("[download_songs %s] 下载=%d 跳过=%d 失败=%d",
+                job_id, downloaded, skipped, failed)
+
+    return {
+        "downloaded": downloaded,
+        "skipped": skipped,
+        "failed": failed,
+        "song_ids": new_song_ids,
+    }
+
+
 async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """批量爬取壁纸。"""
     keyword = payload.get("keyword", "")
@@ -169,6 +301,7 @@ async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, An
 
 def register() -> None:
     """注册到 TaskManager。"""
-    from app.models.job import JOB_CRAWL_SONG, JOB_CRAWL_WALLPAPER
+    from app.models.job import JOB_CRAWL_SONG, JOB_CRAWL_WALLPAPER, JOB_DOWNLOAD_SONGS
     task_manager.register(JOB_CRAWL_SONG, crawl_songs)
+    task_manager.register(JOB_DOWNLOAD_SONGS, download_songs)
     task_manager.register(JOB_CRAWL_WALLPAPER, crawl_wallpapers)

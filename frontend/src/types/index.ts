@@ -1,5 +1,17 @@
 // 后端 API 对应的类型定义
 
+export interface SongMeta {
+  source: string;
+  source_id: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  duration: number | null;
+  cover_url: string | null;
+  heat: number;
+  tags: string[];
+}
+
 export interface Song {
   id: string;
   source: string;

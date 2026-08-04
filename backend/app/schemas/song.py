@@ -60,6 +60,18 @@ class SongUpdate(BaseModel):
     tags: Optional[list[str]] = None
 
 
+class SongSearchPreviewRequest(BaseModel):
+    """搜索预览请求（仅搜索，不下载）。"""
+    keyword: str = Field(..., description="搜索关键词")
+    source: str = Field("netease", description="音乐源: netease")
+    limit: int = Field(20, ge=1, le=50)
+
+
+class SongDownloadBatchRequest(BaseModel):
+    """批量下载请求——传入用户勾选的 SongMeta 列表。"""
+    songs: list[dict] = Field(..., description="勾选的歌曲元数据列表")
+
+
 class SongFilter(BaseModel):
     """曲库筛选条件。"""
     keyword: Optional[str] = None

@@ -22,7 +22,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
 import { useJobsStore } from '@/stores/jobsStore';
-import type { Song } from '@/types';
+import type { Song, SongMeta } from '@/types';
 
 export default function SongsPage() {
   const qc = useQueryClient();
@@ -30,10 +30,14 @@ export default function SongsPage() {
   const [filters, setFilters] = useState<{ keyword?: string; source?: string; status?: string }>({});
   const [page, setPage] = useState(1);
 
-  // 搜索弹窗
+  // 搜索弹窗（两阶段：输入关键词 → 勾选结果 → 下载）
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchStep, setSearchStep] = useState<'input' | 'results'>('input');
   const [searchKw, setSearchKw] = useState('');
   const [searchSrc, setSearchSrc] = useState('netease');
+  const [searchResults, setSearchResults] = useState<SongMeta[]>([]);
+  const [selectedMetaKeys, setSelectedMetaKeys] = useState<string[]>([]);
+  const [searchPreviewLoading, setSearchPreviewLoading] = useState(false);
 
   // 本地导入弹窗
   const [importOpen, setImportOpen] = useState(false);
@@ -63,19 +67,52 @@ export default function SongsPage() {
     refetchInterval: () => {
       const jobs = useJobsStore.getState().jobs;
       const hasActive = Object.values(jobs).some(
-        (j) => (j.type === 'crawl_song' || j.type === 'render_clip')
+        (j) => (j.type === 'crawl_song' || j.type === 'download_songs' || j.type === 'render_clip')
           && (j.status === 'running' || j.status === 'pending')
       );
       return hasActive ? 3000 : false;
     },
   });
 
-  const searchMut = useMutation({
-    mutationFn: () => songsApi.search(searchKw, searchSrc),
+  // 阶段1：搜索预览
+  const handleSearchPreview = async () => {
+    if (!searchKw.trim()) {
+      message.warning('请输入搜索关键词');
+      return;
+    }
+    setSearchPreviewLoading(true);
+    try {
+      const res = await songsApi.searchPreview(searchKw, searchSrc);
+      if (res.songs.length === 0) {
+        message.info('未搜索到结果，请尝试其他关键词');
+        return;
+      }
+      setSearchResults(res.songs);
+      setSelectedMetaKeys([]);
+      setSearchStep('results');
+      message.success(`搜索到 ${res.total} 首，请勾选要下载的歌曲`);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setSearchPreviewLoading(false);
+    }
+  };
+
+  // 阶段2：下载选中
+  const downloadBatchMut = useMutation({
+    mutationFn: () => {
+      const selected = searchResults.filter((m) =>
+        selectedMetaKeys.includes(`${m.source}:${m.source_id}`)
+      );
+      return songsApi.downloadBatch(selected);
+    },
     onSuccess: (res) => {
-      message.success(`已提交爬取任务: ${res.job_id.slice(0, 8)}…，下载完成后自动显示`);
+      message.success(`已提交下载任务: ${res.job_id.slice(0, 8)}…，下载完成后自动显示`);
       setSearchOpen(false);
       setSearchKw('');
+      setSearchResults([]);
+      setSelectedMetaKeys([]);
+      setSearchStep('input');
     },
     onError: (e: Error) => message.error(e.message),
   });
@@ -283,33 +320,133 @@ export default function SongsPage() {
         ]}
       />
 
+      {/* 搜索弹窗：两阶段 —— 阶段1输入关键词，阶段2勾选结果 */}
       <Modal
-        title="搜索并爬取音乐"
+        title={searchStep === 'input' ? '搜索音乐' : `搜索结果（共 ${searchResults.length} 首）`}
         open={searchOpen}
-        onCancel={() => setSearchOpen(false)}
-        onOk={() => searchMut.mutate()}
-        confirmLoading={searchMut.isPending}
-        okText="提交任务"
+        onCancel={() => {
+          setSearchOpen(false);
+          setSearchStep('input');
+          setSearchResults([]);
+          setSelectedMetaKeys([]);
+        }}
+        footer={
+          searchStep === 'input'
+            ? [
+                <Button key="cancel" onClick={() => setSearchOpen(false)}>
+                  取消
+                </Button>,
+                <Button
+                  key="search"
+                  type="primary"
+                  loading={searchPreviewLoading}
+                  onClick={handleSearchPreview}
+                >
+                  搜索
+                </Button>,
+              ]
+            : [
+                <Button
+                  key="back"
+                  onClick={() => {
+                    setSearchStep('input');
+                    setSearchResults([]);
+                    setSelectedMetaKeys([]);
+                  }}
+                >
+                  返回重新搜索
+                </Button>,
+                <Button key="cancel" onClick={() => {
+                  setSearchOpen(false);
+                  setSearchStep('input');
+                  setSearchResults([]);
+                  setSelectedMetaKeys([]);
+                }}>
+                  取消
+                </Button>,
+                <Button
+                  key="download"
+                  type="primary"
+                  disabled={selectedMetaKeys.length === 0}
+                  loading={downloadBatchMut.isPending}
+                  onClick={() => downloadBatchMut.mutate()}
+                >
+                  下载选中{selectedMetaKeys.length > 0 && ` (${selectedMetaKeys.length})`}
+                </Button>,
+              ]
+        }
+        width={searchStep === 'results' ? 720 : 480}
       >
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Input
-            placeholder="搜索关键词（歌名/歌手）"
-            value={searchKw}
-            onChange={(e) => setSearchKw(e.target.value)}
-          />
-          <Select
-            value={searchSrc}
-            onChange={setSearchSrc}
-            style={{ width: '100%' }}
-            options={[
-              { value: 'netease', label: '网易云（在线搜索+下载，含歌词）' },
-            ]}
-          />
-          <Tag color="warning">⚠️ 仅限个人使用，公开分发需版权授权</Tag>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            ℹ️ 搜索后自动下载音频+歌词。部分歌曲可能因版权限制无法下载。
-          </Typography.Text>
-        </Space>
+        {searchStep === 'input' ? (
+          <Space direction="vertical" style={{ width: '100%' }}>
+            <Input
+              placeholder="搜索关键词（歌名/歌手）"
+              value={searchKw}
+              onChange={(e) => setSearchKw(e.target.value)}
+              onPressEnter={handleSearchPreview}
+            />
+            <Select
+              value={searchSrc}
+              onChange={setSearchSrc}
+              style={{ width: '100%' }}
+              options={[
+                { value: 'netease', label: '网易云（在线搜索）' },
+              ]}
+            />
+            <Tag color="warning">⚠️ 仅限个人使用，公开分发需版权授权</Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              ℹ️ 搜索后可在结果中选择需要下载的歌曲
+            </Typography.Text>
+          </Space>
+        ) : (
+          <div>
+            <div style={{ marginBottom: 12, display: 'flex', gap: 8 }}>
+              <Button
+                size="small"
+                onClick={() =>
+                  setSelectedMetaKeys(
+                    searchResults.map((m) => `${m.source}:${m.source_id}`)
+                  )
+                }
+              >
+                全选
+              </Button>
+              <Button size="small" onClick={() => setSelectedMetaKeys([])}>
+                取消全选
+              </Button>
+              <Typography.Text type="secondary" style={{ lineHeight: '24px' }}>
+                已选 {selectedMetaKeys.length} / {searchResults.length} 首
+              </Typography.Text>
+            </div>
+            <Table<SongMeta>
+              rowKey={(r) => `${r.source}:${r.source_id}`}
+              dataSource={searchResults}
+              size="small"
+              scroll={{ y: 400 }}
+              pagination={false}
+              rowSelection={{
+                selectedRowKeys: selectedMetaKeys,
+                onChange: (keys) => setSelectedMetaKeys(keys as string[]),
+              }}
+              columns={[
+                { title: '标题', dataIndex: 'title', ellipsis: true, width: 200 },
+                { title: '歌手', dataIndex: 'artist', width: 120 },
+                { title: '专辑', dataIndex: 'album', width: 140, ellipsis: true },
+                {
+                  title: '时长', width: 70,
+                  render: (_, r) =>
+                    r.duration
+                      ? `${Math.floor(r.duration / 60)}:${String(Math.round(r.duration % 60)).padStart(2, '0')}`
+                      : '-',
+                },
+                {
+                  title: '热度', dataIndex: 'heat', width: 60,
+                  sorter: (a, b) => a.heat - b.heat,
+                },
+              ]}
+            />
+          </div>
+        )}
       </Modal>
 
       <Modal

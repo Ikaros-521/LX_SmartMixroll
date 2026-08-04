@@ -12,8 +12,10 @@ from app.schemas.mix import (
 )
 from app.schemas.song import (
     SongBase,
+    SongDownloadBatchRequest,
     SongFilter,
     SongImportLocalRequest,
+    SongSearchPreviewRequest,
     SongSearchRequest,
     SongUpdate,
 )
@@ -34,6 +36,8 @@ __all__ = [
     "JobProgressEvent",
     "SongBase",
     "SongSearchRequest",
+    "SongSearchPreviewRequest",
+    "SongDownloadBatchRequest",
     "SongImportLocalRequest",
     "SongUpdate",
     "SongFilter",

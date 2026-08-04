@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { Page, Song } from '@/types';
+import type { Page, Song, SongMeta } from '@/types';
 
 export interface SongListParams {
   keyword?: string;
@@ -32,6 +32,20 @@ export const songsApi = {
         source,
         limit,
       })
+      .then((r) => r.data),
+
+  searchPreview: (keyword: string, source = 'netease', limit = 20) =>
+    api
+      .post<{ songs: SongMeta[]; total: number }>('/songs/search-preview', {
+        keyword,
+        source,
+        limit,
+      })
+      .then((r) => r.data),
+
+  downloadBatch: (songs: SongMeta[]) =>
+    api
+      .post<{ job_id: string; ok: boolean }>('/songs/download-batch', { songs })
       .then((r) => r.data),
 
   importLocal: (data: {

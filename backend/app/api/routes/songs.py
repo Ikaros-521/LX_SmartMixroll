@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession
 from app.models import Job, Song, STATUS_PENDING
-from app.models.job import JOB_CRAWL_SONG
-from app.schemas import Ok, SongFilter, SongImportLocalRequest, SongSearchRequest, SongUpdate
+from app.models.job import JOB_CRAWL_SONG, JOB_DOWNLOAD_SONGS
+from app.schemas import Ok, SongDownloadBatchRequest, SongFilter, SongImportLocalRequest, SongSearchPreviewRequest, SongSearchRequest, SongUpdate
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/songs", tags=["songs"])
@@ -139,6 +139,50 @@ async def search_songs(body: SongSearchRequest) -> dict:
             "limit": body.limit,
             "download": True,
         },
+    )
+    return {"job_id": job_id, "ok": True}
+
+
+@router.post("/search-preview")
+async def search_preview(body: SongSearchPreviewRequest) -> dict:
+    """纯搜索预览：调用音乐源搜索，直接返回结果列表（不写库、不创建任务）。"""
+    from app.services.providers import get_provider
+
+    provider = get_provider(body.source)
+    if provider is None:
+        raise HTTPException(400, f"未知音乐源: {body.source}")
+
+    try:
+        metas = await provider.search(body.keyword, limit=body.limit)
+    except Exception as e:
+        raise HTTPException(500, f"搜索失败: {e}")
+
+    songs = [
+        {
+            "source": m.source,
+            "source_id": m.source_id,
+            "title": m.title,
+            "artist": m.artist,
+            "album": m.album,
+            "duration": m.duration,
+            "cover_url": m.cover_url,
+            "heat": m.heat,
+            "tags": m.tags,
+        }
+        for m in metas
+    ]
+    return {"songs": songs, "total": len(songs)}
+
+
+@router.post("/download-batch")
+async def download_batch(body: SongDownloadBatchRequest) -> dict:
+    """批量下载勾选的歌曲（创建异步任务）。返回 job_id。"""
+    if not body.songs:
+        raise HTTPException(400, "请至少选择一首歌曲")
+
+    job_id = await task_manager.submit(
+        JOB_DOWNLOAD_SONGS,
+        {"songs": body.songs},
     )
     return {"job_id": job_id, "ok": True}
 
