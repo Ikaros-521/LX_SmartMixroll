@@ -33,7 +33,7 @@ export default function DashboardPage() {
         </Col>
         <Col span={6}>
           <Card>
-            <Statistic title="壁纸" value={wallpapers.data?.total ?? 0} loading={wallpapers.isLoading} />
+            <Statistic title="素材" value={wallpapers.data?.total ?? 0} loading={wallpapers.isLoading} />
           </Card>
         </Col>
         <Col span={6}>

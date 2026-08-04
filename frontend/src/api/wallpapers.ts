@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { Page, Wallpaper } from '@/types';
+import type { Page, Wallpaper, MaterialMeta } from '@/types';
 
 export interface WallpaperListParams {
   keyword?: string;
@@ -29,6 +29,28 @@ export const wallpapersApi = {
         limit,
         theme,
       })
+      .then((r) => r.data),
+
+  searchPreview: (
+    keyword: string,
+    source: 'pixabay' | 'pexels' = 'pixabay',
+    mediaType: 'image' | 'video' = 'image',
+    limit = 24,
+    orientation?: 'all' | 'horizontal' | 'vertical'
+  ) =>
+    api
+      .post<{ materials: MaterialMeta[]; total: number }>('/wallpapers/search-preview', {
+        keyword,
+        source,
+        media_type: mediaType,
+        limit,
+        orientation,
+      })
+      .then((r) => r.data),
+
+  downloadBatch: (materials: MaterialMeta[]) =>
+    api
+      .post<{ job_id: string; ok: boolean }>('/wallpapers/download-batch', { materials })
       .then((r) => r.data),
 
   importLocal: (data: { file_path: string; theme?: string; copy?: boolean }) =>

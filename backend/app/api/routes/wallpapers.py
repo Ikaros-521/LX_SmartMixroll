@@ -1,4 +1,4 @@
-"""壁纸路由。"""
+"""壁纸/素材路由。"""
 from __future__ import annotations
 
 import json
@@ -11,8 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession
 from app.models import Wallpaper
-from app.models.job import JOB_CRAWL_WALLPAPER
-from app.schemas import Ok, WallpaperSearchRequest
+from app.models.job import JOB_CRAWL_WALLPAPER, JOB_DOWNLOAD_WALLPAPERS
+from app.schemas import (
+    MaterialDownloadBatchRequest,
+    MaterialSearchPreviewRequest,
+    Ok,
+    WallpaperSearchRequest,
+)
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/wallpapers", tags=["wallpapers"])
@@ -75,7 +80,7 @@ async def list_wallpapers(
 async def get_wallpaper(wid: str, session: AsyncSession = Depends(DbSession)) -> dict:
     w = await session.get(Wallpaper, wid)
     if not w:
-        raise HTTPException(404, "壁纸不存在")
+        raise HTTPException(404, "素材不存在")
     return _serialize(w)
 
 
@@ -83,7 +88,7 @@ async def get_wallpaper(wid: str, session: AsyncSession = Depends(DbSession)) ->
 async def delete_wallpaper(wid: str, session: AsyncSession = Depends(DbSession)) -> Ok:
     w = await session.get(Wallpaper, wid)
     if not w:
-        raise HTTPException(404, "壁纸不存在")
+        raise HTTPException(404, "素材不存在")
     await session.delete(w)
     await session.commit()
     return Ok(message="已删除")
@@ -91,19 +96,19 @@ async def delete_wallpaper(wid: str, session: AsyncSession = Depends(DbSession))
 
 @router.post("/batch-delete", response_model=Ok)
 async def batch_delete_wallpapers(body: dict, session: AsyncSession = Depends(DbSession)) -> Ok:
-    """批量删除壁纸。"""
+    """批量删除素材。"""
     ids: list[str] = body.get("ids", [])
     if not ids:
-        raise HTTPException(400, "请提供要删除的壁纸 ID 列表")
+        raise HTTPException(400, "请提供要删除的素材 ID 列表")
     result = await session.execute(sa.delete(Wallpaper).where(Wallpaper.id.in_(ids)))
     await session.commit()
     count = result.rowcount
-    return Ok(message=f"已删除 {count} 张壁纸")
+    return Ok(message=f"已删除 {count} 个素材")
 
 
 @router.post("/search")
 async def search_wallpapers(body: WallpaperSearchRequest) -> dict:
-    """触发壁纸爬取任务。"""
+    """触发素材爬取任务（旧式关键词批量，兼容保留）。"""
     job_id = await task_manager.submit(
         JOB_CRAWL_WALLPAPER,
         {
@@ -116,11 +121,49 @@ async def search_wallpapers(body: WallpaperSearchRequest) -> dict:
     return {"job_id": job_id, "ok": True}
 
 
+@router.post("/search-preview")
+async def search_preview_materials(body: MaterialSearchPreviewRequest) -> dict:
+    """纯搜索预览：调对应素材源返回列表（不写库、不创建任务）。"""
+    from app.services.wallpaper import ProviderNotConfigured, search
+
+    if body.media_type not in ("image", "video"):
+        raise HTTPException(400, "media_type 只能是 image 或 video")
+
+    try:
+        metas = await search(
+            body.source,
+            body.keyword,
+            media_type=body.media_type,
+            limit=body.limit,
+            orientation=body.orientation,
+        )
+    except ProviderNotConfigured as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"搜索失败: {e}")
+
+    return {"materials": [m.to_dict() for m in metas], "total": len(metas)}
+
+
+@router.post("/download-batch")
+async def download_batch_materials(body: MaterialDownloadBatchRequest) -> dict:
+    """批量下载勾选的素材（创建异步任务）。返回 job_id。"""
+    if not body.materials:
+        raise HTTPException(400, "请至少选择一个素材")
+
+    job_id = await task_manager.submit(
+        JOB_DOWNLOAD_WALLPAPERS,
+        {"materials": [m.model_dump() for m in body.materials]},
+    )
+    return {"job_id": job_id, "ok": True}
+
+
+
 @router.post("/import-local")
 async def import_local_wallpaper(
     body: dict, session: AsyncSession = Depends(DbSession)
 ) -> dict:
-    """本地壁纸导入（视频或图片）。
+    """本地素材导入（视频或图片）。
 
     body:
       - file_path: 本地文件路径

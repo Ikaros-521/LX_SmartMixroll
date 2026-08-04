@@ -282,7 +282,7 @@ async def download_songs(job_id: str, payload: dict[str, Any]) -> dict[str, Any]
 
 
 async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """批量爬取壁纸。"""
+    """批量爬取素材（旧式关键词批量，兼容保留）。"""
     keyword = payload.get("keyword", "")
     source = payload.get("source", "pexels")
     limit = payload.get("limit", 20)
@@ -290,7 +290,7 @@ async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, An
     logger.info(
         "[crawl_wallpapers %s] keyword=%s source=%s limit=%s", job_id, keyword, source, limit
     )
-    await task_manager.update_progress(job_id, 0.5, "壁纸源需配置 API Key")
+    await task_manager.update_progress(job_id, 0.5, "素材源需配置 API Key")
     return {
         "keyword": keyword,
         "source": source,
@@ -299,9 +299,151 @@ async def crawl_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, An
     }
 
 
+async def download_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """批量下载用户勾选的素材（搜索预览阶段已完成）。
+
+    payload:
+      - materials: list[dict] — MaterialMeta 序列化列表（含 source/source_id/media_type/url 等）
+    """
+    materials: list[dict] = payload.get("materials", [])
+    if not materials:
+        return {"downloaded": 0, "skipped": 0, "failed": 0, "error": "未提供素材列表"}
+
+    from app.core.config import media_subdir
+    from app.services.wallpaper import download_file, guess_ext
+
+    wp_dir = media_subdir("wallpapers")
+    downloaded = 0
+    skipped = 0
+    failed = 0
+    new_wp_ids: list[str] = []
+
+    for i, meta_dict in enumerate(materials):
+        pct = (i / max(1, len(materials))) * 0.9
+        source = meta_dict.get("source", "pixabay")
+        source_id = meta_dict.get("source_id", "")
+        media_type = meta_dict.get("media_type", "image")
+        url = meta_dict.get("url", "")
+        tag = meta_dict.get("tags", [])[0] if meta_dict.get("tags") else None
+        theme = meta_dict.get("theme") or tag
+        title = f"{source_id or media_type}"
+
+        if not url:
+            failed += 1
+            logger.warning("[download_wallpapers] 素材缺少下载 URL: %s", source_id)
+            continue
+
+        await task_manager.update_progress(
+            job_id, pct, f"下载 [{i+1}/{len(materials)}] {media_type} {source_id}"
+        )
+
+        async with db_session() as s:
+            # 去重：同 source+source_id 且已 ready 则跳过
+            existing = await s.execute(
+                sa.select(Wallpaper).where(
+                    Wallpaper.source == source, Wallpaper.source_id == source_id
+                ).limit(1)
+            )
+            existing_wp = existing.scalar_one_or_none()
+            if existing_wp and existing_wp.status == "ready" and existing_wp.local_path:
+                skipped += 1
+                await task_manager.update_progress(
+                    job_id, pct, f"跳过已存在: {source_id}"
+                )
+                continue
+
+            # 流式下载到 data/wallpapers
+            ext = guess_ext(url, media_type)
+            # 避免 id 中的 ":" 进入文件名
+            safe_id = source_id.replace(":", "_")
+            filename = f"{source}_{safe_id}.{ext}"
+            dst = wp_dir / filename
+            n = 1
+            while dst.exists():
+                dst = wp_dir / f"{source}_{safe_id}_{n}.{ext}"
+                n += 1
+            local_path = str(dst)
+
+            ok = await download_file(url, local_path)
+            if not ok:
+                if existing_wp:
+                    existing_wp.status = "error"
+                    existing_wp.error = "下载失败"
+                else:
+                    s.add(Wallpaper(
+                        source=source, source_id=source_id, url=url,
+                        status="error", error="下载失败",
+                    ))
+                await s.commit()
+                failed += 1
+                logger.warning("[download_wallpapers] ✗ %s: 下载失败", source_id)
+                continue
+
+            # 视频探测时长 / 图片不探测
+            duration = meta_dict.get("duration")
+            if media_type == "video" and duration is None:
+                from app.tasks.ffmpeg import probe_duration
+                duration = await probe_duration(local_path)
+
+            tags_json = json.dumps(meta_dict.get("tags", []), ensure_ascii=False)
+
+            if existing_wp:
+                wp = existing_wp
+                wp.url = url
+                wp.local_path = local_path
+                wp.cover_url = meta_dict.get("cover_url")
+                wp.width = meta_dict.get("width") or None
+                wp.height = meta_dict.get("height") or None
+                wp.duration = duration
+                wp.theme = theme
+                wp.tags = tags_json
+                wp.status = "ready"
+                wp.error = None
+            else:
+                wp = Wallpaper(
+                    source=source,
+                    source_id=source_id,
+                    url=url,
+                    cover_url=meta_dict.get("cover_url"),
+                    local_path=local_path,
+                    width=meta_dict.get("width") or None,
+                    height=meta_dict.get("height") or None,
+                    duration=duration,
+                    theme=theme,
+                    tags=tags_json,
+                    status="ready",
+                )
+                s.add(wp)
+
+            await s.commit()
+            await s.refresh(wp)
+            new_wp_ids.append(wp.id)
+            downloaded += 1
+            logger.info("[download_wallpapers] ✓ %s %s", media_type, source_id)
+
+    await task_manager.update_progress(job_id, 1.0, "完成")
+
+    logger.info("[download_wallpapers %s] 下载=%d 跳过=%d 失败=%d",
+                job_id, downloaded, skipped, failed)
+
+    return {
+        "downloaded": downloaded,
+        "skipped": skipped,
+        "failed": failed,
+        "wallpaper_ids": new_wp_ids,
+    }
+
+
 def register() -> None:
     """注册到 TaskManager。"""
-    from app.models.job import JOB_CRAWL_SONG, JOB_CRAWL_WALLPAPER, JOB_DOWNLOAD_SONGS
+    from app.models.job import (
+        JOB_CRAWL_SONG,
+        JOB_CRAWL_WALLPAPER,
+        JOB_DOWNLOAD_SONGS,
+        JOB_DOWNLOAD_WALLPAPERS,
+    )
     task_manager.register(JOB_CRAWL_SONG, crawl_songs)
     task_manager.register(JOB_DOWNLOAD_SONGS, download_songs)
     task_manager.register(JOB_CRAWL_WALLPAPER, crawl_wallpapers)
+    task_manager.register(JOB_DOWNLOAD_WALLPAPERS, download_wallpapers)
+

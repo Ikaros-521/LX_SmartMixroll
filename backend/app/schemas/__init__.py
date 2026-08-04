@@ -22,6 +22,9 @@ from app.schemas.song import (
 )
 from app.schemas.template import TemplateCreate, TemplateOut, TemplateUpdate
 from app.schemas.wallpaper import (
+    MaterialDownloadBatchRequest,
+    MaterialMetaModel,
+    MaterialSearchPreviewRequest,
     WallpaperFilter,
     WallpaperOut,
     WallpaperSearchRequest,
@@ -46,6 +49,9 @@ __all__ = [
     "WallpaperOut",
     "WallpaperSearchRequest",
     "WallpaperFilter",
+    "MaterialMetaModel",
+    "MaterialSearchPreviewRequest",
+    "MaterialDownloadBatchRequest",
     "TemplateOut",
     "TemplateCreate",
     "TemplateUpdate",

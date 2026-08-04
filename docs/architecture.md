@@ -17,7 +17,7 @@ FastAPI 单进程 (async)
    └─ 混排拼接（ffmpeg concat demuxer + xfade 转场）
 ────────────────────────────────────
 SQLite（元数据 + 任务状态，单文件）
-文件系统（媒体：音频/壁纸/片段/成片）
+文件系统（媒体：音频/素材/片段/成片）
 ```
 
 **为什么不上消息队列？** 本地单机单用户场景下，asyncio 协程 + ffmpeg 子进程已能实现
@@ -98,8 +98,9 @@ librosa 算频谱能量峰值 + 副歌常见结构启发式 → 输出 `[start, 
 | audio_path / lrc_path / lrc_format | 本地资源（lrc_format: lrc/yrc） |
 | status | pending / ready / error |
 
-### Wallpaper（壁纸）
+### Wallpaper（素材：图片/视频）
 源信息（source/url/cover）+ 本地信息（local_path/duration/width/height）+ 分类（theme/tags）+ status。
+在线来源为 Pixabay（图片/视频），也支持本地导入。
 
 ### Template（模板）
 - `ratios`: 支持的宽高比列表

@@ -14,7 +14,8 @@ import {
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { wallpapersApi } from '@/api/wallpapers';
-import type { Wallpaper } from '@/types';
+import { useJobsStore } from '@/stores/jobsStore';
+import type { Wallpaper, MaterialMeta } from '@/types';
 
 function mediaUrl(path: string | null | undefined): string | null {
   if (!path) return null;
@@ -29,9 +30,17 @@ export default function WallpapersPage() {
   const [filters, setFilters] = useState<{ keyword?: string; source?: string; status?: string }>({});
   const [page, setPage] = useState(1);
 
+  // 搜索弹窗（两阶段：输入关键词 + 类型 → 勾选结果 → 下载）
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchStep, setSearchStep] = useState<'input' | 'results'>('input');
   const [searchKw, setSearchKw] = useState('');
-  const [searchSrc, setSearchSrc] = useState('pexels');
+  const [searchSource, setSearchSource] = useState<'pixabay' | 'pexels'>('pixabay');
+  const [searchMediaType, setSearchMediaType] = useState<'image' | 'video'>('image');
+  const [searchOrientation, setSearchOrientation] =
+    useState<'all' | 'horizontal' | 'vertical'>('all');
+  const [searchResults, setSearchResults] = useState<MaterialMeta[]>([]);
+  const [selectedMetaKeys, setSelectedMetaKeys] = useState<string[]>([]);
+  const [searchPreviewLoading, setSearchPreviewLoading] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
   const [importPath, setImportPath] = useState('');
@@ -44,17 +53,68 @@ export default function WallpapersPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['wallpapers', filters, page],
     queryFn: () => wallpapersApi.list({ ...filters, page, page_size: 20 }),
+    // 有下载任务运行时定期刷新（让下载完成的素材自动出现）
+    refetchInterval: () => {
+      const jobs = useJobsStore.getState().jobs;
+      const hasActive = Object.values(jobs).some(
+        (j) =>
+          j.type === 'download_wallpapers' &&
+          (j.status === 'running' || j.status === 'pending')
+      );
+      return hasActive ? 3000 : false;
+    },
   });
 
-  const searchMut = useMutation({
-    mutationFn: () => wallpapersApi.search(searchKw, searchSrc),
+  const handleSearchPreview = async () => {
+    if (!searchKw.trim()) {
+      message.warning('请输入搜索关键词');
+      return;
+    }
+    setSearchPreviewLoading(true);
+    try {
+      const res = await wallpapersApi.searchPreview(
+        searchKw,
+        searchSource,
+        searchMediaType,
+        24,
+        searchMediaType === 'image' ? searchOrientation : undefined
+      );
+      if (res.materials.length === 0) {
+        message.info('未搜索到结果，请尝试其他关键词或类型');
+        return;
+      }
+      setSearchResults(res.materials);
+      setSelectedMetaKeys([]);
+      setSearchStep('results');
+      message.success(`搜索到 ${res.total} 个素材，请勾选要下载的`);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setSearchPreviewLoading(false);
+    }
+  };
+
+  const downloadBatchMut = useMutation({
+    mutationFn: () => {
+      const selected = searchResults.filter((m) =>
+        selectedMetaKeys.includes(`${m.source}:${m.source_id}`)
+      );
+      return wallpapersApi.downloadBatch(selected);
+    },
     onSuccess: (res) => {
-      message.success(`已提交壁纸爬取任务: ${res.job_id.slice(0, 8)}…`);
-      setSearchOpen(false);
-      setSearchKw('');
+      message.success(`已提交下载任务: ${res.job_id.slice(0, 8)}…，完成后自动显示`);
+      closeSearch();
     },
     onError: (e: Error) => message.error(e.message),
   });
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchStep('input');
+    setSearchKw('');
+    setSearchResults([]);
+    setSelectedMetaKeys([]);
+  };
 
   const importMut = useMutation({
     mutationFn: () =>
@@ -112,21 +172,18 @@ export default function WallpapersPage() {
           allowClear
           style={{ width: 110 }}
           options={[
-            { value: 'pexels', label: 'Pexels' },
             { value: 'pixabay', label: 'Pixabay' },
+            { value: 'pexels', label: 'Pexels' },
             { value: 'local', label: '本地' },
           ]}
           onChange={(v) => { setFilters((f) => ({ ...f, source: v })); setPage(1); }}
         />
-        <Button
-          type="primary"
-          onClick={() => { setSearchOpen(false); setImportOpen(true); }}
-        >
-          导入本地
+        <Button type="primary" onClick={() => { setSearchOpen(true); setSearchStep('input'); }}>
+          在线搜索素材
         </Button>
-        <Button onClick={() => setSearchOpen(true)}>在线爬取</Button>
+        <Button onClick={() => setImportOpen(true)}>导入本地</Button>
         <Popconfirm
-          title={`确认删除选中的 ${selectedWallpaperIds.length} 张壁纸？`}
+          title={`确认删除选中的 ${selectedWallpaperIds.length} 个素材？`}
           onConfirm={() => batchDelMut.mutate(selectedWallpaperIds)}
           okText="确认删除"
           cancelText="取消"
@@ -198,7 +255,7 @@ export default function WallpapersPage() {
                 >
                   预览
                 </Button>
-                <Popconfirm title="删除该壁纸？" onConfirm={() => delMut.mutate(r.id)}>
+                <Popconfirm title="删除该素材？" onConfirm={() => delMut.mutate(r.id)}>
                   <Button type="link" danger size="small">删除</Button>
                 </Popconfirm>
               </Space>
@@ -207,37 +264,176 @@ export default function WallpapersPage() {
         ]}
       />
 
-      {/* 在线爬取 */}
+      {/* 搜索弹窗：两阶段 —— 阶段1输入关键词+类型，阶段2勾选结果 */}
       <Modal
-        title="搜索并下载壁纸"
+        title={searchStep === 'input' ? '搜索素材' : `搜索结果（共 ${searchResults.length} 个）`}
         open={searchOpen}
-        onCancel={() => setSearchOpen(false)}
-        onOk={() => searchMut.mutate()}
-        confirmLoading={searchMut.isPending}
-        okText="提交任务"
+        onCancel={closeSearch}
+        footer={
+          searchStep === 'input'
+            ? [
+                <Button key="cancel" onClick={closeSearch}>取消</Button>,
+                <Button
+                  key="search"
+                  type="primary"
+                  loading={searchPreviewLoading}
+                  onClick={handleSearchPreview}
+                >
+                  搜索
+                </Button>,
+              ]
+            : [
+                <Button
+                  key="back"
+                  onClick={() => {
+                    setSearchStep('input');
+                    setSearchResults([]);
+                    setSelectedMetaKeys([]);
+                  }}
+                >
+                  返回重新搜索
+                </Button>,
+                <Button key="cancel" onClick={closeSearch}>取消</Button>,
+                <Button
+                  key="download"
+                  type="primary"
+                  disabled={selectedMetaKeys.length === 0}
+                  loading={downloadBatchMut.isPending}
+                  onClick={() => downloadBatchMut.mutate()}
+                >
+                  下载选中{selectedMetaKeys.length > 0 && ` (${selectedMetaKeys.length})`}
+                </Button>,
+              ]
+        }
+        width={searchStep === 'results' ? 760 : 480}
       >
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Input
-            placeholder="主题关键词，如 nature / city / space"
-            value={searchKw}
-            onChange={(e) => setSearchKw(e.target.value)}
-          />
-          <Select
-            value={searchSrc}
-            onChange={setSearchSrc}
-            style={{ width: '100%' }}
-            options={[
-              { value: 'pexels', label: 'Pexels（需 API Key）' },
-              { value: 'pixabay', label: 'Pixabay（需 API Key）' },
-            ]}
-          />
-          <Tag color="warning">阶段 1：需配置 API Key，未配置时此功能不可用</Tag>
-        </Space>
+        {searchStep === 'input' ? (
+          <Space direction="vertical" style={{ width: '100%' }}>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>关键词</Typography.Text>
+              <Input
+                placeholder="如 nature / city / space"
+                value={searchKw}
+                onChange={(e) => setSearchKw(e.target.value)}
+                onPressEnter={handleSearchPreview}
+              />
+            </div>
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>素材源</Typography.Text>
+              <Select
+                value={searchSource}
+                onChange={(v) => setSearchSource(v)}
+                style={{ width: '100%' }}
+                options={[
+                  { value: 'pixabay', label: 'Pixabay（图片+视频）' },
+                  { value: 'pexels', label: 'Pexels（图片+视频）' },
+                ]}
+              />
+            </div>
+            <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+              <div style={{ flex: 1 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>素材类型</Typography.Text>
+                <Select
+                  value={searchMediaType}
+                  onChange={(v) => setSearchMediaType(v)}
+                  style={{ width: '100%' }}
+                  options={[
+                    { value: 'image', label: '图片' },
+                    { value: 'video', label: '视频' },
+                  ]}
+                />
+              </div>
+              <div style={{ flex: 1 }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  方向{searchMediaType === 'video' ? '（仅图片有效）' : ''}
+                </Typography.Text>
+                <Select
+                  value={searchOrientation}
+                  onChange={(v) => setSearchOrientation(v)}
+                  style={{ width: '100%' }}
+                  disabled={searchMediaType === 'video'}
+                  options={[
+                    { value: 'all', label: '全部' },
+                    { value: 'horizontal', label: '横屏' },
+                    { value: 'vertical', label: '竖屏' },
+                  ]}
+                />
+              </div>
+            </Space>
+            <Tag color="warning">
+              ⚠️ {searchSource === 'pexels' ? 'Pexels' : 'Pixabay'} 素材仅供个人学习与本地使用，
+              需在 .env 配置 {searchSource === 'pexels' ? 'PEXELS_API_KEY' : 'PIXABAY_API_KEY'}
+            </Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              ℹ️ 搜索后在结果中预览缩略图，勾选需要的素材再下载
+            </Typography.Text>
+          </Space>
+        ) : (
+          <div>
+            <div style={{ marginBottom: 12, display: 'flex', gap: 8 }}>
+              <Button
+                size="small"
+                onClick={() =>
+                  setSelectedMetaKeys(searchResults.map((m) => `${m.source}:${m.source_id}`))
+                }
+              >
+                全选
+              </Button>
+              <Button size="small" onClick={() => setSelectedMetaKeys([])}>
+                取消全选
+              </Button>
+              <Typography.Text type="secondary" style={{ lineHeight: '24px' }}>
+                已选 {selectedMetaKeys.length} / {searchResults.length} 个
+              </Typography.Text>
+            </div>
+            <Table<MaterialMeta>
+              rowKey={(r) => `${r.source}:${r.source_id}`}
+              dataSource={searchResults}
+              size="small"
+              scroll={{ y: 420 }}
+              pagination={false}
+              rowSelection={{
+                selectedRowKeys: selectedMetaKeys,
+                onChange: (keys) => setSelectedMetaKeys(keys as string[]),
+              }}
+              columns={[
+                {
+                  title: '预览', width: 110, render: (_: any, r: MaterialMeta) => (
+                    <img
+                      src={r.cover_url}
+                      alt=""
+                      style={{
+                        width: 90, height: 56, objectFit: 'cover', borderRadius: 4,
+                        background: '#f0f0f0', display: 'block',
+                      }}
+                    />
+                  ),
+                },
+                {
+                  title: '类型', width: 70, render: (_: any, r: MaterialMeta) =>
+                    r.media_type === 'video' ? <Tag color="blue">视频</Tag> : <Tag color="cyan">图片</Tag>,
+                },
+                {
+                  title: '分辨率', width: 110, render: (_: any, r: MaterialMeta) =>
+                    r.width && r.height ? `${r.width}×${r.height}` : '-',
+                },
+                {
+                  title: '时长', width: 80, render: (_: any, r: MaterialMeta) =>
+                    r.media_type === 'video' && r.duration ? `${r.duration.toFixed(0)}s` : '-',
+                },
+                {
+                  title: '标签', dataIndex: 'tags', ellipsis: true,
+                  render: (tags: string[]) => (tags || []).slice(0, 4).join(', '),
+                },
+              ]}
+            />
+          </div>
+        )}
       </Modal>
 
       {/* 本地导入 */}
       <Modal
-        title="导入本地壁纸"
+        title="导入本地素材"
         open={importOpen}
         onCancel={() => setImportOpen(false)}
         onOk={() => importMut.mutate()}
@@ -249,7 +445,7 @@ export default function WallpapersPage() {
           <div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>文件路径 *</Typography.Text>
             <Input
-              placeholder="完整路径，如 D:/wallpapers/bg.mp4 或 bg.jpg"
+              placeholder="完整路径，如 D:/materials/bg.mp4 或 bg.jpg"
               value={importPath}
               onChange={(e) => setImportPath(e.target.value)}
             />
@@ -270,7 +466,7 @@ export default function WallpapersPage() {
 
       {/* 预览抽屉 */}
       <Drawer
-        title="壁纸预览"
+        title="素材预览"
         open={!!preview}
         onClose={() => setPreview(null)}
         width={720}
