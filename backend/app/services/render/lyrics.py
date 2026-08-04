@@ -26,6 +26,38 @@ _RE_META = re.compile(r"\[(ti|ar|al|by|offset|length):(.*)\]")
 # 行时间戳：[mm:ss.xx] 或 [mm:ss.xxx]，可能一行有多个
 _RE_TIME = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 
+# ---------- 歌词文本清洗 ----------
+# 版权/免责声明关键词：括号内出现则移除整个括号片段；整行命中则丢弃该行。
+# 用完整短语而非单字（如「版权所有」而非「版权」），避免误伤正文歌词。
+_COPYRIGHT_KEYWORDS = (
+    "版权所有", "未经许可", "请勿使用", "请勿用于",
+    "不得复制", "不得翻录", "翻录必究", "禁止翻唱",
+    "未经授权", "仅供试听", "保留所有权利",
+    "copyright", "all rights reserved",
+)
+
+# 匹配括号（中/英文/方括号）内含版权关键词的片段，整段移除
+_RE_COPYRIGHT_BRACKET = re.compile(
+    r"[（(【\[]"
+    r"[^()（）【】\[\]{}]*?"
+    r"(?:" + "|".join(re.escape(k) for k in _COPYRIGHT_KEYWORDS) + r")"
+    r"[^()（）【】\[\]{}]*?"
+    r"[）)】\]]",
+    re.IGNORECASE,
+)
+
+# 需要从单行歌词首尾去掉的标点（中文 + 英文）+ 空白
+_EDGE_PUNCT = (
+    "，。、；：！？"             # 中文标点
+    "“”‘’「」『』"               # 中英文引号
+    "（）《》〈〉【】〔〕［］"     # 中文括号、书名号
+    "…—～·•．"                   # 省略号、破折号、间隔号等
+    ",.;:!?'\""                   # 英文标点
+    "()[]{}<>"                    # 英文括号
+    "-–—~"                        # 连字符 / 破折号
+    " \t"                         # 空白
+)
+
 
 @dataclass
 class LyricLine:
@@ -47,6 +79,37 @@ class ParsedLyrics:
     @property
     def empty(self) -> bool:
         return not self.lines
+
+
+def _strip_edge_punct(text: str) -> str:
+    """去掉单行歌词首尾的标点符号。
+
+    只作用于首尾，句中标点保持原样。配合字幕显示更干净（每行结尾不带句号、
+    行首不带前引号/左括号等）。
+    """
+    return text.strip(_EDGE_PUNCT)
+
+
+def _is_copyright_line(text: str) -> bool:
+    """整行是否为版权/免责声明（整行丢弃，不显示）。"""
+    low = text.lower()
+    return any(kw.lower() in low for kw in _COPYRIGHT_KEYWORDS)
+
+
+def _clean_lyric_text(text: str) -> str:
+    """清洗一行歌词文本（已是去时间戳后的纯文本）。
+
+    1. 移除行内括起来的版权片段，如「继续（版权所有未经许可请勿使用）前行」
+    2. 去掉单行首尾标点
+    """
+    # 1. 移除括起来的版权片段
+    text = _RE_COPYRIGHT_BRACKET.sub("", text)
+    # 2. 去掉首尾标点（清洗后可能露出新的首尾标点，循环收敛即可）
+    prev = None
+    while prev != text:
+        prev = text
+        text = _strip_edge_punct(text)
+    return text
 
 
 def _ts_to_sec(mm: str, ss: str, ms: str) -> float:
@@ -101,6 +164,11 @@ def parse_lrc(content: str) -> ParsedLyrics:
         # 文本是去掉所有时间戳后的部分
         text = _RE_TIME.sub("", line).strip()
         if not text:
+            continue
+
+        # 清洗：移除行内版权片段 + 去首尾标点；整行是版权声明则丢弃
+        text = _clean_lyric_text(text)
+        if not text or _is_copyright_line(text):
             continue
 
         # 一行可能有多个时间戳（共享同一句歌词）

@@ -39,6 +39,41 @@ def test_parse_lrc_multi_timestamp():
     assert p.lines[0].text == "副歌"
 
 
+def test_parse_lrc_strip_edge_punct():
+    # 单行首尾标点应被去掉，句中标点保留
+    p = parse_lrc("[00:01.00]第一句歌词，第二句歌词。")
+    assert p.lines[0].text == "第一句歌词，第二句歌词"
+
+    # 行首前引号 / 行尾后引号
+    p = parse_lrc("[00:02.00]“爱真的需要勇气”")
+    assert p.lines[0].text == "爱真的需要勇气"
+
+    # 行首左括号 / 行尾右括号
+    p = parse_lrc("[00:03.00]（间奏）")
+    assert p.lines[0].text == "间奏"
+
+
+def test_parse_lrc_remove_inline_copyright_bracket():
+    # 行内括起来的版权片段应被移除，保留其余文本
+    p = parse_lrc("[00:01.00]副歌（版权所有未经许可请勿使用）继续唱")
+    assert p.lines[0].text == "副歌继续唱"
+
+    # 英文括号同样处理
+    p = parse_lrc("[00:02.00]hello(copyright all rights reserved)world")
+    assert p.lines[0].text == "helloworld"
+
+
+def test_parse_lrc_drop_full_copyright_line():
+    # 整行就是版权声明 → 丢弃，不显示
+    lrc = (
+        "[00:01.00]正常歌词\n"
+        "[00:02.00]版权所有 未经许可 请勿使用\n"
+        "[00:03.00]也是正常歌词\n"
+    )
+    p = parse_lrc(lrc)
+    assert [ln.text for ln in p.lines] == ["正常歌词", "也是正常歌词"]
+
+
 def test_fmt_ass_time():
     assert _fmt_ass_time(0) == "0:00:00.00"
     assert _fmt_ass_time(1.23) == "0:00:01.23"
