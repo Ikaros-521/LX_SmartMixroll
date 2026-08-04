@@ -25,6 +25,9 @@ export const songsApi = {
 
   remove: (id: string) => api.delete(`/songs/${id}`).then((r) => r.data),
 
+  removeBatch: (ids: string[]) =>
+    api.post<{ message: string }>('/songs/batch-delete', { ids }).then((r) => r.data),
+
   search: (keyword: string, source = 'netease', limit = 20) =>
     api
       .post<{ job_id: string; ok: boolean }>('/songs/search', {

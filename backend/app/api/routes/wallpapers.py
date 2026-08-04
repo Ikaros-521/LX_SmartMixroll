@@ -89,6 +89,18 @@ async def delete_wallpaper(wid: str, session: AsyncSession = Depends(DbSession))
     return Ok(message="已删除")
 
 
+@router.post("/batch-delete", response_model=Ok)
+async def batch_delete_wallpapers(body: dict, session: AsyncSession = Depends(DbSession)) -> Ok:
+    """批量删除壁纸。"""
+    ids: list[str] = body.get("ids", [])
+    if not ids:
+        raise HTTPException(400, "请提供要删除的壁纸 ID 列表")
+    result = await session.execute(sa.delete(Wallpaper).where(Wallpaper.id.in_(ids)))
+    await session.commit()
+    count = result.rowcount
+    return Ok(message=f"已删除 {count} 张壁纸")
+
+
 @router.post("/search")
 async def search_wallpapers(body: WallpaperSearchRequest) -> dict:
     """触发壁纸爬取任务。"""

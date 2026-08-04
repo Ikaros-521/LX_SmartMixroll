@@ -128,6 +128,18 @@ async def delete_song(song_id: str, session: AsyncSession = Depends(DbSession)) 
     return Ok(message="已删除")
 
 
+@router.post("/batch-delete", response_model=Ok)
+async def batch_delete_songs(body: dict, session: AsyncSession = Depends(DbSession)) -> Ok:
+    """批量删除歌曲。"""
+    ids: list[str] = body.get("ids", [])
+    if not ids:
+        raise HTTPException(400, "请提供要删除的歌曲 ID 列表")
+    result = await session.execute(sa.delete(Song).where(Song.id.in_(ids)))
+    await session.commit()
+    count = result.rowcount
+    return Ok(message=f"已删除 {count} 首歌曲")
+
+
 @router.post("/search")
 async def search_songs(body: SongSearchRequest) -> dict:
     """触发搜索+下载任务（异步）。返回 job_id。"""
