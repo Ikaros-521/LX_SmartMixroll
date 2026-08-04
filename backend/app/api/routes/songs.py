@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DbSession
 from app.models import Job, Song, STATUS_PENDING
 from app.models.job import JOB_CRAWL_SONG, JOB_DOWNLOAD_SONGS
-from app.schemas import Ok, SongDownloadBatchRequest, SongFilter, SongImportLocalRequest, SongSearchPreviewRequest, SongSearchRequest, SongUpdate
+from app.schemas import NeteaseLoginRequest, Ok, SongDownloadBatchRequest, SongFilter, SongImportLocalRequest, SongSearchPreviewRequest, SongSearchRequest, SongUpdate
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/songs", tags=["songs"])
@@ -185,6 +185,57 @@ async def download_batch(body: SongDownloadBatchRequest) -> dict:
         {"songs": body.songs},
     )
     return {"job_id": job_id, "ok": True}
+
+
+# ---------- 网易云账号登录 ----------
+
+@router.post("/netease/login")
+async def netease_login(body: NeteaseLoginRequest) -> dict:
+    """网易云账号登录（手机+密码 或 直接粘贴 Cookie）。
+
+    登录成功后 Cookie 持久化到文件，重启后自动加载。
+    """
+    from app.services.providers import get_provider
+
+    provider = get_provider("netease")
+    if not provider:
+        raise HTTPException(500, "网易云 Provider 不可用")
+
+    # 方式1：直接使用 Cookie
+    if body.cookie and body.cookie.strip():
+        return await provider.login_with_cookie(body.cookie.strip())
+
+    # 方式2：手机号 + 密码
+    if body.phone and body.password:
+        return await provider.login(body.phone, body.password)
+
+    raise HTTPException(400, "请提供手机号+密码，或直接粘贴 Cookie 字符串")
+
+
+@router.get("/netease/status")
+async def netease_status() -> dict:
+    """查询网易云登录状态。"""
+    from app.services.providers import get_provider
+
+    provider = get_provider("netease")
+    if not provider:
+        return {"logged_in": False, "info": None}
+
+    return {
+        "logged_in": provider.is_logged_in,
+        "info": provider.login_info,
+    }
+
+
+@router.post("/netease/logout")
+async def netease_logout() -> dict:
+    """登出网易云账号，清除 Cookie。"""
+    from app.services.providers import get_provider
+
+    provider = get_provider("netease")
+    if provider:
+        await provider.logout()
+    return {"ok": True}
 
 
 @router.post("/import-local")

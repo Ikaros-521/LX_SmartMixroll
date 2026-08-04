@@ -60,4 +60,20 @@ export const songsApi = {
   }) => api.post<Song>('/songs/import-local', data).then((r) => r.data),
 
   audioUrl: (id: string) => `/api/v1/songs/${id}/audio`,
+
+  // 网易云登录
+  neteaseLogin: (data: { phone?: string; password?: string; cookie?: string }) =>
+    api
+      .post<{ ok: boolean; nickname?: string; error?: string }>('/songs/netease/login', data)
+      .then((r) => r.data),
+
+  neteaseStatus: () =>
+    api
+      .get<{ logged_in: boolean; info: { nickname: string; vipType: number } | null }>(
+        '/songs/netease/status'
+      )
+      .then((r) => r.data),
+
+  neteaseLogout: () =>
+    api.post<{ ok: boolean }>('/songs/netease/logout').then((r) => r.data),
 };
