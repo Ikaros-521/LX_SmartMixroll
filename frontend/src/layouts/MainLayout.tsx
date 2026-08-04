@@ -9,6 +9,7 @@ import {
   FundProjectionScreenOutlined,
   ThunderboltOutlined,
   CloudSyncOutlined,
+  RobotOutlined,
 } from '@ant-design/icons';
 import { JobIndicator } from '@/components/JobIndicator';
 
@@ -45,6 +46,11 @@ const menuItems = [
     key: '/pipelines',
     icon: <ThunderboltOutlined />,
     label: <Link to="/pipelines">流水线</Link>,
+  },
+  {
+    key: '/agent',
+    icon: <RobotOutlined />,
+    label: <Link to="/agent">AI导演</Link>,
   },
   {
     key: '/jobs',

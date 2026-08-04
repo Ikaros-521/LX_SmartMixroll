@@ -1,0 +1,627 @@
+"""Tool Registry：将现有服务能力封装为 LLM 可调用的标准化工具。
+
+每个 Tool 有：
+- name: 工具名（LLM 调用时使用）
+- description: 功能描述（喂给 LLM）
+- parameters: JSON Schema（参数定义）
+- handler: 异步执行函数
+
+这样 Agent 可以通过 function calling 来调度现有的所有能力。
+"""
+from __future__ import annotations
+
+import json
+import random
+from typing import Any, Callable, Coroutine
+
+import sqlalchemy as sa
+
+from app.core.config import media_subdir
+from app.core.logging import get_logger
+from app.db.session import db_session
+from app.models import Clip, MixProject, Song, Wallpaper
+from app.models.job import JOB_RENDER_CLIP, JOB_RENDER_MIX
+
+logger = get_logger(__name__)
+
+# ──────────────────────────────────────────────
+# Tool 定义
+# ──────────────────────────────────────────────
+
+ToolHandler = Callable[..., Coroutine[Any, Any, dict[str, Any]]]
+
+
+class ToolDef:
+    """一个已注册的工具。"""
+    __slots__ = ("name", "description", "parameters", "handler")
+
+    def __init__(
+        self,
+        name: str,
+        description: str,
+        parameters: dict[str, Any],
+        handler: ToolHandler,
+    ) -> None:
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.handler = handler
+
+    def to_openai(self) -> dict[str, Any]:
+        """转为 OpenAI function-calling 格式。"""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+class ToolRegistry:
+    """工具注册表。"""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolDef] = {}
+
+    def register(self, tool: ToolDef) -> None:
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> ToolDef | None:
+        return self._tools.get(name)
+
+    def list_openai(self) -> list[dict[str, Any]]:
+        return [t.to_openai() for t in self._tools.values()]
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+        """调用工具并返回 JSON 字符串结果。"""
+        tool = self._tools.get(name)
+        if not tool:
+            return json.dumps({"error": f"未知工具: {name}"}, ensure_ascii=False)
+        try:
+            logger.info("Agent 调用工具: %s(%s)", name,
+                        json.dumps(arguments, ensure_ascii=False)[:200])
+            result = await tool.handler(**arguments)
+            return json.dumps(result, ensure_ascii=False)
+        except Exception as e:
+            logger.warning("工具调用失败 %s: %s", name, e)
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
+
+
+# ──────────────────────────────────────────────
+# 工具 handler 实现
+# ──────────────────────────────────────────────
+
+async def _search_songs(keyword: str, source: str = "netease", limit: int = 10) -> dict[str, Any]:
+    """搜索歌曲（不下载）。"""
+    from app.services.providers import get_provider
+    provider = get_provider(source)
+    if not provider:
+        return {"error": f"未知音乐源: {source}", "songs": []}
+    metas = await provider.search(keyword, limit=limit)
+    songs = [
+        {
+            "source": m.source, "source_id": m.source_id,
+            "title": m.title, "artist": m.artist or "",
+            "album": m.album or "", "duration": m.duration,
+            "heat": m.heat,
+        }
+        for m in metas
+    ]
+    return {"songs": songs, "total": len(songs), "keyword": keyword}
+
+
+async def _download_song(source_id: str, source: str = "netease", title: str = "", artist: str = "") -> dict[str, Any]:
+    """下载单首歌曲（音频 + 歌词）。"""
+    from app.services.providers import SongMeta, get_provider
+
+    provider = get_provider(source)
+    if not provider:
+        return {"error": f"未知音乐源: {source}", "success": False}
+
+    # 先查是否已存在且 ready
+    async with db_session() as s:
+        existing = await s.execute(
+            sa.select(Song).where(
+                Song.source == source, Song.source_id == source_id
+            ).limit(1)
+        )
+        song = existing.scalar_one_or_none()
+        if song and song.status == "ready" and song.audio_path:
+            return {
+                "success": True, "song_id": song.id, "title": song.title,
+                "artist": song.artist or "", "duration": song.duration,
+                "cached": True,
+            }
+
+    meta = SongMeta(
+        source=source, source_id=source_id,
+        title=title, artist=artist,
+    )
+    audio_dir = media_subdir("audio")
+
+    # 确保 Song 行存在
+    if not song:
+        async with db_session() as s:
+            song = Song(
+                source=source, source_id=source_id,
+                title=title, artist=artist,
+                status="pending",
+            )
+            s.add(song)
+            await s.commit()
+            await s.refresh(song)
+
+    try:
+        result = await provider.download(meta, str(audio_dir))
+        async with db_session() as s:
+            song = await s.get(Song, song.id)
+            if result.success and result.audio_path:
+                song.audio_path = result.audio_path
+                song.lrc_path = result.lrc_path
+                song.lrc_format = result.lrc_format
+                song.duration = result.meta.duration or song.duration
+                song.album = result.meta.album or song.album
+                song.status = "ready"
+            else:
+                song.status = "error"
+                song.error = (result.error or "下载失败")[:500]
+            await s.commit()
+        return {
+            "success": result.success,
+            "song_id": song.id,
+            "title": title,
+            "audio_path": result.audio_path if result.success else None,
+            "error": result.error if not result.success else None,
+        }
+    except Exception as e:
+        return {"success": False, "song_id": song.id, "error": str(e)}
+
+
+async def _check_song_cache(source_ids: list[str] | None = None, keyword: str = "", source: str = "netease") -> dict[str, Any]:
+    """查询本地已缓存/已下载的歌曲。"""
+    async with db_session() as s:
+        q = sa.select(Song).where(Song.status == "ready")
+        if source_ids:
+            q = q.where(Song.source_id.in_(source_ids))
+        if source:
+            q = q.where(Song.source == source)
+        if keyword:
+            q = q.where(
+                sa.or_(
+                    Song.title.contains(keyword),
+                    Song.artist.contains(keyword),
+                )
+            )
+        rows = (await s.execute(q.limit(100))).scalars().all()
+        songs = [
+            {
+                "song_id": r.id, "source_id": r.source_id,
+                "title": r.title, "artist": r.artist or "",
+                "duration": r.duration, "status": r.status,
+                "has_audio": bool(r.audio_path),
+                "has_lyrics": bool(r.lrc_path),
+            }
+            for r in rows
+        ]
+        return {"songs": songs, "total": len(songs)}
+
+
+async def _check_clip_cache(song_ids: list[str] | None = None, ratio: str = "16:9", mode: str = "full") -> dict[str, Any]:
+    """查询已有合成片段。"""
+    async with db_session() as s:
+        q = sa.select(Clip).where(Clip.status == "ready")
+        if song_ids:
+            q = q.where(Clip.song_id.in_(song_ids))
+        if ratio:
+            q = q.where(Clip.ratio == ratio)
+        if mode:
+            q = q.where(Clip.mode == mode)
+        rows = (await s.execute(q.limit(200))).scalars().all()
+        clips = [
+            {
+                "clip_id": r.id, "song_id": r.song_id,
+                "ratio": r.ratio, "mode": r.mode,
+                "duration": r.duration, "path": r.path,
+            }
+            for r in rows
+        ]
+        return {"clips": clips, "total": len(clips)}
+
+
+async def _render_clip(
+    song_id: str, ratio: str = "16:9", mode: str = "full",
+    wallpaper_id: str | None = None, template_id: str | None = None,
+) -> dict[str, Any]:
+    """提交单首歌曲合成任务并等待完成。"""
+    from app.api.deps import get_default_template
+    from app.tasks.task_manager import task_manager
+
+    async with db_session() as s:
+        song = await s.get(Song, song_id)
+        if not song:
+            return {"error": f"歌曲不存在: {song_id}", "success": False}
+        if song.status != "ready" or not song.audio_path:
+            return {"error": f"歌曲未就绪: {song.title}", "success": False}
+
+        if not template_id:
+            t = await get_default_template(s)
+            template_id = t.id if t else None
+        if not template_id:
+            return {"error": "无可用模板", "success": False}
+
+        if not wallpaper_id:
+            q = sa.select(Wallpaper.id).where(
+                Wallpaper.status == "ready", Wallpaper.local_path.isnot(None),
+            )
+            total = (await s.execute(
+                sa.select(sa.func.count()).select_from(q.subquery())
+            )).scalar() or 0
+            if total > 0:
+                off = random.randint(0, total - 1)
+                wallpaper_id = (
+                    await s.execute(q.offset(off).limit(1))
+                ).scalar_one_or_none()
+
+        # 检查是否已有 ready clip
+        exist = await s.execute(
+            sa.select(Clip).where(
+                Clip.song_id == song_id, Clip.ratio == ratio,
+                Clip.mode == mode, Clip.status == "ready",
+            ).limit(1)
+        )
+        existing_clip = exist.scalar_one_or_none()
+        if existing_clip:
+            return {
+                "success": True, "clip_id": existing_clip.id,
+                "cached": True, "message": "已有现成片段，跳过合成",
+            }
+
+        clip = Clip(
+            song_id=song_id, wallpaper_id=wallpaper_id,
+            template_id=template_id, ratio=ratio, mode=mode,
+            status="pending",
+        )
+        s.add(clip)
+        await s.commit()
+        await s.refresh(clip)
+        clip_id = clip.id
+
+    # 提交并等待
+    job_id = await task_manager.submit(
+        JOB_RENDER_CLIP,
+        {"song_id": song_id, "wallpaper_id": wallpaper_id,
+         "template_id": template_id, "clip_id": clip_id,
+         "ratio": ratio, "mode": mode},
+    )
+    # 等待子任务完成（最多300秒）
+    import asyncio
+    from app.models import Job
+    for _ in range(300 * 2):
+        async with db_session() as s:
+            job = await s.get(Job, job_id)
+            if job and job.status in ("success", "failed", "canceled"):
+                if job.status != "success":
+                    return {"success": False, "clip_id": clip_id, "error": job.error or "合成失败"}
+                return {"success": True, "clip_id": clip_id}
+        await asyncio.sleep(0.5)
+    return {"success": False, "clip_id": clip_id, "error": "合成超时"}
+
+
+async def _create_mix_project(
+    clip_ids: list[str],
+    name: str = "AI 混排合集",
+    ratio: str = "16:9",
+    transition: str = "xfade",
+    transition_duration: float = 0.5,
+) -> dict[str, Any]:
+    """创建混排项目并拼接长视频。"""
+    from app.services.mix.mixer import MixRule, T_XFADE
+    from app.tasks.task_manager import task_manager
+
+    transition = transition if transition in ("none", "fade", "xfade") else T_XFADE
+
+    rule = MixRule(
+        filter={"ratio": ratio, "clip_ids": clip_ids},
+        sort="custom",
+        custom_order=clip_ids,
+        ratio=ratio,
+        transition=transition,
+        transition_duration=transition_duration,
+    )
+
+    async with db_session() as s:
+        proj = MixProject(
+            name=name, ratio=ratio,
+            rule_json=json.dumps({
+                "filter": rule.filter, "sort": rule.sort,
+                "custom_order": rule.custom_order, "ratio": rule.ratio,
+                "transition": rule.transition,
+                "transition_duration": rule.transition_duration,
+                "max_count": None, "max_total_duration": None,
+            }, ensure_ascii=False),
+            status="rendering",
+        )
+        s.add(proj)
+        await s.commit()
+        await s.refresh(proj)
+        project_id = proj.id
+
+    # 提交并等待拼接任务
+    job_id = await task_manager.submit(JOB_RENDER_MIX, {"project_id": project_id})
+
+    import asyncio
+    from app.models import Job
+    for _ in range(600 * 2):
+        async with db_session() as s:
+            job = await s.get(Job, job_id)
+            if job and job.status in ("success", "failed", "canceled"):
+                if job.status != "success":
+                    return {"success": False, "project_id": project_id, "error": job.error or "拼接失败"}
+                break
+        await asyncio.sleep(0.5)
+
+    # 取产物
+    async with db_session() as s:
+        proj = await s.get(MixProject, project_id)
+        return {
+            "success": True,
+            "project_id": project_id,
+            "output_path": proj.output_path if proj else None,
+            "total_duration": proj.total_duration if proj else None,
+        }
+
+
+async def _list_wallpapers(theme: str = "", limit: int = 20) -> dict[str, Any]:
+    """列出可用壁纸。"""
+    async with db_session() as s:
+        q = sa.select(Wallpaper).where(
+            Wallpaper.status == "ready", Wallpaper.local_path.isnot(None),
+        )
+        if theme:
+            q = q.where(Wallpaper.theme == theme)
+        rows = (await s.execute(q.limit(limit))).scalars().all()
+        items = [
+            {"id": r.id, "theme": r.theme or "", "source": r.source,
+             "duration": r.duration, "width": r.width, "height": r.height}
+            for r in rows
+        ]
+        return {"wallpapers": items, "total": len(items)}
+
+
+async def _get_hot_songs(source: str = "netease", limit: int = 20) -> dict[str, Any]:
+    """获取热歌/排行榜歌曲。会按热度排序搜索结果。"""
+    from app.services.providers import get_provider
+
+    provider = get_provider(source)
+    if not provider:
+        return {"error": f"未知音乐源: {source}", "songs": []}
+
+    # 用热门关键词搜索
+    hot_keywords = ["热门", "热歌", "排行榜", "新歌", "流行", "推荐"]
+    all_metas: list[Any] = []
+    seen_ids: set[str] = set()
+
+    for kw in hot_keywords:
+        if len(all_metas) >= limit:
+            break
+        try:
+            metas = await provider.search(kw, limit=limit)
+            for m in metas:
+                if m.source_id not in seen_ids:
+                    seen_ids.add(m.source_id)
+                    all_metas.append(m)
+        except Exception as e:
+            logger.warning("热歌搜索 '%s' 失败: %s", kw, e)
+
+    # 按热度降序
+    all_metas.sort(key=lambda m: m.heat, reverse=True)
+    all_metas = all_metas[:limit]
+
+    songs = [
+        {
+            "source": m.source, "source_id": m.source_id,
+            "title": m.title, "artist": m.artist or "",
+            "heat": m.heat, "duration": m.duration,
+        }
+        for m in all_metas
+    ]
+    return {"songs": songs, "total": len(songs)}
+
+
+async def _list_songs(
+    source: str = "", status: str = "ready", keyword: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """列出曲库中的歌曲。"""
+    async with db_session() as s:
+        q = sa.select(Song)
+        if source:
+            q = q.where(Song.source == source)
+        if status:
+            q = q.where(Song.status == status)
+        if keyword:
+            q = q.where(
+                sa.or_(Song.title.contains(keyword), Song.artist.contains(keyword))
+            )
+        q = q.order_by(Song.heat.desc()).limit(limit)
+        rows = (await s.execute(q)).scalars().all()
+        songs = [
+            {
+                "song_id": r.id, "title": r.title, "artist": r.artist or "",
+                "source": r.source, "heat": r.heat, "status": r.status,
+                "duration": r.duration,
+            }
+            for r in rows
+        ]
+        return {"songs": songs, "total": len(songs)}
+
+
+# ──────────────────────────────────────────────
+# 构建注册表
+# ──────────────────────────────────────────────
+
+def create_tool_registry() -> ToolRegistry:
+    """创建并注册所有工具。"""
+    registry = ToolRegistry()
+
+    # --- 音乐搜索与下载 ---
+    registry.register(ToolDef(
+        name="search_songs",
+        description="搜索歌曲，返回歌曲列表（含 source_id/title/artist/heat）。用于发现和选择歌曲。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "搜索关键词，如歌手名、歌名"},
+                "source": {"type": "string", "enum": ["netease", "local"], "default": "netease"},
+                "limit": {"type": "integer", "default": 10, "description": "返回数量上限"},
+            },
+            "required": ["keyword"],
+        },
+        handler=_search_songs,
+    ))
+
+    registry.register(ToolDef(
+        name="get_hot_songs",
+        description="获取热门歌曲/排行榜。用于做热歌专题、排行榜合集。返回按热度排序的歌曲列表。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "enum": ["netease"], "default": "netease"},
+                "limit": {"type": "integer", "default": 20},
+            },
+        },
+        handler=_get_hot_songs,
+    ))
+
+    registry.register(ToolDef(
+        name="download_song",
+        description="下载单首歌曲（音频+歌词）。需要提供 source_id（从搜索结果获取）。如果已下载则直接返回。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "歌曲在源平台的 ID"},
+                "source": {"type": "string", "enum": ["netease"], "default": "netease"},
+                "title": {"type": "string", "description": "歌曲标题"},
+                "artist": {"type": "string", "description": "歌手名"},
+            },
+            "required": ["source_id", "title"],
+        },
+        handler=_download_song,
+    ))
+
+    # --- 缓存查询 ---
+    registry.register(ToolDef(
+        name="check_song_cache",
+        description="查询本地曲库中已缓存的歌曲。用于判断哪些歌曲已有音频+歌词，无需重复下载。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "source_ids": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "要检查的 source_id 列表",
+                },
+                "keyword": {"type": "string", "description": "按标题/歌手模糊搜索"},
+                "source": {"type": "string", "default": "netease"},
+            },
+        },
+        handler=_check_song_cache,
+    ))
+
+    registry.register(ToolDef(
+        name="check_clip_cache",
+        description="查询已有合成片段（视频）。用于判断哪些歌曲已生成过视频，可直接复用。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "song_ids": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "要检查的 song_id 列表",
+                },
+                "ratio": {"type": "string", "enum": ["16:9", "9:16"], "default": "16:9"},
+                "mode": {"type": "string", "enum": ["full", "high_chorus"], "default": "full"},
+            },
+        },
+        handler=_check_clip_cache,
+    ))
+
+    # --- 视频合成 ---
+    registry.register(ToolDef(
+        name="render_clip",
+        description="将一首歌曲合成为音乐视频片段（音频+动态背景+歌词字幕）。提交任务后等待完成。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "song_id": {"type": "string", "description": "歌曲 ID（本地数据库的 song_id）"},
+                "ratio": {"type": "string", "enum": ["16:9", "9:16"], "default": "16:9"},
+                "mode": {"type": "string", "enum": ["full", "high_chorus"], "default": "full",
+                         "description": "full=完整播放, high_chorus=截取高潮"},
+                "wallpaper_id": {"type": "string", "description": "壁纸 ID（可选，不填则随机）"},
+            },
+            "required": ["song_id"],
+        },
+        handler=_render_clip,
+    ))
+
+    # --- 混排拼接 ---
+    registry.register(ToolDef(
+        name="create_mix_project",
+        description="将多个已合成的视频片段拼接成一个长视频。按 clip_ids 顺序拼接。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "clip_ids": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "按顺序排列的 clip_id 列表",
+                },
+                "name": {"type": "string", "description": "长视频标题"},
+                "ratio": {"type": "string", "enum": ["16:9", "9:16"], "default": "16:9"},
+                "transition": {
+                    "type": "string", "enum": ["xfade", "fade", "none"],
+                    "default": "xfade", "description": "转场类型",
+                },
+                "transition_duration": {
+                    "type": "number", "default": 0.5,
+                    "description": "转场时长（秒）",
+                },
+            },
+            "required": ["clip_ids"],
+        },
+        handler=_create_mix_project,
+    ))
+
+    # --- 资源查询 ---
+    registry.register(ToolDef(
+        name="list_wallpapers",
+        description="列出可用的动态壁纸素材。用于选择合适的背景。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "theme": {"type": "string", "description": "按主题筛选"},
+                "limit": {"type": "integer", "default": 20},
+            },
+        },
+        handler=_list_wallpapers,
+    ))
+
+    registry.register(ToolDef(
+        name="list_songs",
+        description="列出本地曲库中的歌曲（已下载的）。用于了解已有素材。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "音乐源筛选"},
+                "status": {"type": "string", "default": "ready"},
+                "keyword": {"type": "string", "description": "标题/歌手模糊搜索"},
+                "limit": {"type": "integer", "default": 50},
+            },
+        },
+        handler=_list_songs,
+    ))
+
+    return registry
+
+
+# 全局单例
+tool_registry = create_tool_registry()

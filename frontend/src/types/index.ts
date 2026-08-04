@@ -152,3 +152,151 @@ export interface JobProgressEvent {
   progress: number | null;
   message: string | null;
 }
+
+// ── Agent 编排（会话式）──
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  goal: string;
+  ratio: string;
+  mode: string;
+  status: 'idle' | 'running' | 'waiting_card' | 'done' | 'error' | 'cancelled';
+  error: string | null;
+  result_json: string | null;
+  is_active?: boolean;
+  is_waiting_card?: boolean;
+  current_card_id?: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AgentMessage {
+  id: string;
+  session_id: string;
+  seq: number;
+  role: 'user' | 'assistant' | 'tool' | 'system';
+  content: string | null;
+  tool_calls_json: string | null;
+  tool_call_id: string | null;
+  tool_status: string | null;
+  card_id: string | null;
+  card_type: string | null;
+  card_data_json: string | null;
+  card_response_json: string | null;
+  created_at: string | null;
+}
+
+// ── Agent SSE 事件类型 ──
+
+export type AgentEventType =
+  | 'thinking'
+  | 'thinking_start'
+  | 'thinking_done'
+  | 'tool_start'
+  | 'tool_end'
+  | 'card'
+  | 'message'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+  | 'status';
+
+export interface AgentEvent {
+  type: AgentEventType;
+  // thinking
+  text?: string;
+  // tool_start / tool_end
+  tool?: string;
+  summary?: string;
+  success?: boolean;
+  result?: Record<string, unknown>;
+  // card
+  card_id?: string;
+  card_type?: 'song_selection' | 'program_confirm' | 'metadata_review' | 'simple_confirm';
+  data?: Record<string, unknown>;
+  // error
+  error?: string;
+  recoverable?: boolean;
+  // done
+  program?: VideoProgram;
+  // status
+  status?: string;
+}
+
+// ── 卡片数据接口 ──
+
+export interface SongCandidate {
+  source_id: string;
+  source?: string;
+  title: string;
+  artist: string;
+  heat: number;
+  duration: number;
+}
+
+export interface SongSelectionCardData {
+  title: string;
+  songs: SongCandidate[];
+  min_select: number;
+  max_select: number;
+}
+
+export interface ProgramSong {
+  title: string;
+  artist: string;
+  status: 'cached' | 'need_download' | 'downloading' | 'rendering' | 'ready' | 'error';
+  duration: number;
+  clip_id?: string;
+  song_id?: string;
+}
+
+export interface ProgramConfirmCardData {
+  title: string;
+  program_name: string;
+  ratio: string;
+  mode: string;
+  songs: ProgramSong[];
+  total_duration: number;
+}
+
+export interface MetadataReviewCardData {
+  title: string;
+  description: string;
+  tags: string[];
+  cover_prompt: string;
+}
+
+export interface SimpleConfirmCardData {
+  question: string;
+  detail?: string;
+}
+
+export interface VideoProgramEntry {
+  order: number;
+  song_id: string;
+  title: string;
+  artist: string;
+  clip_id: string | null;
+  status: string;
+  duration?: number;
+  note?: string;
+}
+
+export interface VideoProgram {
+  id: string;
+  agent_session_id: string | null;
+  title: string;
+  description: string | null;
+  tags: string[];
+  cover_prompt: string | null;
+  program: VideoProgramEntry[];
+  ratio: string;
+  mix_project_id: string | null;
+  output_path: string | null;
+  total_duration: number | null;
+  status: 'draft' | 'executing' | 'ready' | 'error';
+  error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
