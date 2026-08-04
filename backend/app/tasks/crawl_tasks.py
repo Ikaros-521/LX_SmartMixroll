@@ -381,9 +381,18 @@ async def download_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str,
 
             # 视频探测时长 / 图片不探测
             duration = meta_dict.get("duration")
-            if media_type == "video" and duration is None:
-                from app.tasks.ffmpeg import probe_duration
-                duration = await probe_duration(local_path)
+            width = meta_dict.get("width") or None
+            height = meta_dict.get("height") or None
+            # 元数据缺时长或分辨率时，从本地文件补全（图片源常不带分辨率）
+            if (media_type == "video" and duration is None) or width is None or height is None:
+                from app.tasks.ffmpeg import probe_media_info
+                info = await probe_media_info(local_path)
+                if duration is None:
+                    duration = info.duration
+                if width is None:
+                    width = info.width
+                if height is None:
+                    height = info.height
 
             tags_json = json.dumps(meta_dict.get("tags", []), ensure_ascii=False)
 
@@ -392,8 +401,8 @@ async def download_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str,
                 wp.url = url
                 wp.local_path = local_path
                 wp.cover_url = meta_dict.get("cover_url")
-                wp.width = meta_dict.get("width") or None
-                wp.height = meta_dict.get("height") or None
+                wp.width = width
+                wp.height = height
                 wp.duration = duration
                 wp.theme = theme
                 wp.tags = tags_json
@@ -406,8 +415,8 @@ async def download_wallpapers(job_id: str, payload: dict[str, Any]) -> dict[str,
                     url=url,
                     cover_url=meta_dict.get("cover_url"),
                     local_path=local_path,
-                    width=meta_dict.get("width") or None,
-                    height=meta_dict.get("height") or None,
+                    width=width,
+                    height=height,
                     duration=duration,
                     theme=theme,
                     tags=tags_json,
