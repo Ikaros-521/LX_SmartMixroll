@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Button,
   Form,
@@ -11,7 +11,13 @@ import {
   Tag,
   Typography,
   App,
+  Slider,
 } from 'antd';
+import {
+  PlayCircleOutlined,
+  PauseCircleOutlined,
+  SoundOutlined,
+} from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
@@ -40,6 +46,15 @@ export default function SongsPage() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchForm] = Form.useForm();
   const [selectedSongIds, setSelectedSongIds] = useState<string[]>([]);
+
+  // 播放器状态
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(0.8);
+  const [playingSong, setPlayingSong] = useState<Song | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['songs', filters, page],
@@ -116,6 +131,56 @@ export default function SongsPage() {
     return <Tag color={map[s]}>{s === 'ready' ? '就绪' : s === 'pending' ? '待下载' : '错误'}</Tag>;
   };
 
+  const fmtTime = (sec: number) => {
+    if (!isFinite(sec) || sec < 0) return '0:00';
+    const m = Math.floor(sec / 60);
+    const s = Math.round(sec % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const handlePlay = (song: Song) => {
+    if (!song.audio_path || song.status !== 'ready') {
+      message.warning('该歌曲暂无可试听的音频');
+      return;
+    }
+    const audio = audioRef.current!;
+    const url = songsApi.audioUrl(song.id);
+    if (playingId === song.id) {
+      if (isPlaying) {
+        audio.pause();
+      } else {
+        audio.play().catch(() => message.error('播放失败'));
+      }
+      return;
+    }
+    audio.src = url;
+    audio.volume = volume;
+    setPlayingId(song.id);
+    setPlayingSong(song);
+    setCurrentTime(0);
+    setDuration(song.duration || 0);
+    audio.play().catch(() => message.error('播放失败'));
+  };
+
+  const togglePlayPause = () => {
+    const audio = audioRef.current;
+    if (!audio || !playingId) return;
+    if (isPlaying) audio.pause();
+    else audio.play().catch(() => message.error('播放失败'));
+  };
+
+  const onSeek = (val: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = val;
+    setCurrentTime(val);
+  };
+
+  const onVolumeChange = (val: number) => {
+    setVolume(val);
+    if (audioRef.current) audioRef.current.volume = val;
+  };
+
   return (
     <div>
       <Space className="page-toolbar" wrap>
@@ -164,6 +229,26 @@ export default function SongsPage() {
           showTotal: (t) => `共 ${t} 条`,
         }}
         columns={[
+          {
+            title: '试听',
+            width: 60,
+            align: 'center',
+            render: (_, r) => {
+              const disabled = r.status !== 'ready' || !r.audio_path;
+              const active = playingId === r.id;
+              return (
+                <Button
+                  type="text"
+                  size="small"
+                  disabled={disabled}
+                  icon={active && isPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                  style={{ color: active ? '#1677ff' : undefined, fontSize: 20 }}
+                  onClick={() => handlePlay(r)}
+                  title={disabled ? '未就绪，无法试听' : active && isPlaying ? '暂停' : '试听'}
+                />
+              );
+            },
+          },
           {
             title: '标题', dataIndex: 'title', ellipsis: true,
             render: (v, r) => (
@@ -323,6 +408,174 @@ export default function SongsPage() {
           </Typography.Text>
         </Form>
       </Modal>
+
+      {/* 隐藏的 audio 元素 */}
+      <audio
+        ref={audioRef}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onTimeUpdate={(e) => setCurrentTime((e.target as HTMLAudioElement).currentTime)}
+        onLoadedMetadata={(e) => {
+          const el = e.target as HTMLAudioElement;
+          if (el.duration && isFinite(el.duration)) {
+            setDuration(el.duration);
+          }
+        }}
+        onEnded={() => {
+          setIsPlaying(false);
+        }}
+        onError={() => {
+          setIsPlaying(false);
+          message.error('音频加载失败，文件可能已损坏或不存在');
+        }}
+      />
+
+      {/* 底部播放器 — 参考网易云布局 */}
+      {playingSong && (
+        <div
+          style={{
+            position: 'fixed',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: '#fafafa',
+            borderTop: '1px solid #ebebeb',
+            padding: 0,
+            zIndex: 100,
+            boxShadow: '0 -2px 12px rgba(0,0,0,0.08)',
+          }}
+        >
+          {/* 进度条 — 横跨整个顶部，紧贴顶端 */}
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              padding: 0,
+              margin: 0,
+            }}
+          >
+            <Slider
+              min={0}
+              max={duration || 100}
+              step={0.1}
+              value={currentTime}
+              tooltip={{ formatter: (v) => fmtTime(v ?? 0), placement: 'top' }}
+              onChange={onSeek}
+              styles={{
+                root: { padding: 0, margin: 0 },
+                track: { background: '#1677ff' },
+                rail: { background: '#e8e8e8' },
+                handle: {
+                  width: 10,
+                  height: 10,
+                  insetBlockStart: '50%',
+                  opacity: isPlaying ? 1 : 0.6,
+                },
+              }}
+              style={{
+                width: '100%',
+                margin: 0,
+                padding: '0 0 0 0',
+                height: 8,
+              }}
+            />
+          </div>
+
+          {/* 主体控制区 */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              padding: '10px 32px 14px 32px',
+              gap: 24,
+            }}
+          >
+            {/* 左侧：歌曲信息 */}
+            <div style={{ minWidth: 240, maxWidth: 320, flexShrink: 0 }}>
+              <div
+                style={{
+                  fontWeight: 600,
+                  fontSize: 15,
+                  color: '#222',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  marginBottom: 4,
+                }}
+              >
+                {playingSong.title}
+              </div>
+              <div
+                style={{
+                  fontSize: 13,
+                  color: '#999',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {playingSong.artist || '未知歌手'}
+                {playingSong.album ? ` · ${playingSong.album}` : ''}
+              </div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: '#bbb',
+                  marginTop: 2,
+                }}
+              >
+                {fmtTime(currentTime)} / {fmtTime(duration)}
+              </div>
+            </div>
+
+            {/* 中间：播放按钮 */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 12,
+                flexShrink: 0,
+              }}
+            >
+              <Button
+                type="text"
+                shape="circle"
+                size="large"
+                icon={isPlaying ? <PauseCircleOutlined style={{ fontSize: 48 }} /> : <PlayCircleOutlined style={{ fontSize: 48 }} />}
+                onClick={togglePlayPause}
+                style={{
+                  color: '#1677ff',
+                  padding: 0,
+                  width: 56,
+                  height: 56,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              />
+            </div>
+
+            {/* 右侧占位，让布局对称，同时把中间播放按钮顶到视觉中心 */}
+            <div style={{ minWidth: 240, maxWidth: 320, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+              {/* 音量控制 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <SoundOutlined style={{ color: '#888', fontSize: 18 }} />
+                <div style={{ width: 120 }}>
+                  <Slider
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={volume}
+                    onChange={onVolumeChange}
+                    tooltip={{ formatter: (v) => `${Math.round((v ?? 0) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

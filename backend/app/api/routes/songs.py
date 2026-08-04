@@ -1,11 +1,15 @@
-"""歌曲路由：列表/详情/编辑/搜索触发/本地导入/删除。"""
+"""歌曲路由：列表/详情/编辑/搜索触发/本地导入/删除/试听。"""
 from __future__ import annotations
 
 import json
+import mimetypes
+import os
+from pathlib import Path
 from typing import Any, Optional
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -213,3 +217,37 @@ async def import_local_song(
     session.add(song)
     await session.commit()
     return _serialize(song)
+
+
+@router.get("/{song_id}/audio")
+async def stream_song_audio(
+    song_id: str,
+    session: AsyncSession = Depends(DbSession),
+):
+    """流式播放歌曲音频（支持 Range，可拖动进度条）。
+
+    安全策略：
+    - 仅通过 song_id 访问，不接受原始 path 参数
+    - 路径必须存在且是歌曲关联的 audio_path
+    - 仅当歌曲状态为 ready 时允许试听
+    """
+    song = await session.get(Song, song_id)
+    if not song:
+        raise HTTPException(404, "歌曲不存在")
+    if song.status != "ready":
+        raise HTTPException(400, f"歌曲未就绪，状态: {song.status}")
+    if not song.audio_path or not os.path.exists(song.audio_path):
+        raise HTTPException(404, "音频文件不存在")
+
+    path = song.audio_path
+    mime, _ = mimetypes.guess_type(path)
+    if mime is None:
+        mime = "audio/mpeg"
+
+    filename = Path(path).name
+    return FileResponse(
+        path,
+        media_type=mime,
+        filename=filename,
+        content_disposition_type="inline",
+    )

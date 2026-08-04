@@ -44,4 +44,6 @@ export const songsApi = {
     lrc_path?: string;
     copy?: boolean;
   }) => api.post<Song>('/songs/import-local', data).then((r) => r.data),
+
+  audioUrl: (id: string) => `/api/v1/songs/${id}/audio`,
 };
