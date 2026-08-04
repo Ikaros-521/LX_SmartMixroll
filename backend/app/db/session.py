@@ -58,7 +58,35 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # 补全新增列（SQLite 无 ALTER TABLE ADD COLUMN 的 alembic 流程时的兜底）
+        await _ensure_columns(conn)
     logger.info("数据库表已就绪: %s", settings.db_url)
+
+
+async def _ensure_columns(conn) -> None:
+    """对已存在的表补全新增列（幂等）。
+
+    SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，这里先查 PRAGMA table_info
+    再决定是否 ALTER。新增模型列时在此登记即可，无需引入完整 alembic 迁移。
+    """
+    from sqlalchemy import text
+
+    # (表名, 列名, DDL 类型) —— 新增列在此追加
+    additions = [
+        ("agent_messages", "reasoning_content", "TEXT"),
+    ]
+    for table, column, ddl in additions:
+        # 查现有列
+        rows = await conn.execute(text(f"PRAGMA table_info({table})"))
+        existing = {r[1] for r in rows.fetchall()}
+        if column not in existing:
+            try:
+                await conn.execute(
+                    text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                )
+                logger.info("已补全列: %s.%s", table, column)
+            except Exception as e:  # 表不存在等，忽略
+                logger.debug("补全列 %s.%s 跳过: %s", table, column, e)
 
 
 async def close_db() -> None:

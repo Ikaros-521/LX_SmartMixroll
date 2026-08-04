@@ -1,0 +1,620 @@
+"""ConversationOrchestrator：多轮对话 Agent 编排器。
+
+核心变化（从一次性命令到多轮会话）：
+- msg_in 队列接收用户消息（支持执行中发送纠正指令）
+- events_out 队列推送 SSE 事件（流式 thinking + 工具调用 + 卡片）
+- 卡片系统：弹出交互卡片 → 等待用户响应 → 继续执行
+- 可取消：cancel() 设置标志，循环在每步检查
+
+生命周期：
+  1. create(session_id) → orchestrator 实例
+  2. orchestrate() 作为后台 asyncio.Task 启动
+  3. 用户发消息 → msg_in.put(msg)
+  4. Agent 流式回复 → events_out 推送给 SSE
+  5. 需要确认 → emit card → await card_response Event
+  6. 完成/取消 → events_out.put({"type":"done"})
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from typing import Any
+
+import sqlalchemy as sa
+
+from app.core.logging import get_logger
+from app.services.agent.llm_client import LLMClient, get_llm_client
+from app.services.agent.tools import ToolRegistry, tool_registry
+
+logger = get_logger(__name__)
+
+# ── 系统提示词 ──
+
+SYSTEM_PROMPT = """你是一个音乐视频节目导演 AI 助手。你可以通过多轮对话帮助用户编排一期音乐视频节目。
+
+## 你的能力
+- **search_songs**: 搜索歌曲
+- **get_hot_songs**: 获取热门歌曲/排行榜
+- **download_song**: 下载歌曲音频+歌词
+- **check_song_cache**: 查询本地已缓存的歌曲
+- **check_clip_cache**: 查询已有合成片段（可直接复用）
+- **render_clip**: 合成音乐视频片段
+- **create_mix_project**: 拼接长视频
+- **list_songs**: 列出曲库歌曲
+- **list_wallpapers**: 列出可用壁纸
+
+## 交互规则
+1. **先确认再执行**：搜索到歌曲后，先列出候选让用户选择，不要直接全部下载
+2. **报告缓存命中**：告诉用户哪些歌曲已有缓存可以复用
+3. **展示节目单**：在执行合成前，展示完整节目单让用户确认
+4. **进度透明**：每完成一步都要说明当前进度
+5. **处理错误**：单首歌失败不中断，用候选替换
+6. **自然对话**：用中文交流，语气友好
+
+## 卡片使用
+当需要用户确认时，在回复中用以下格式发出卡片：
+
+对于歌曲选择：
+<!--CARD:song_selection-->
+{"title": "请选择歌曲", "songs": [{"source_id":"...","title":"...","artist":"...","heat":100,"duration":234}, ...], "min_select": 1, "max_select": 20}
+<!--ENDCARD-->
+
+对于节目单确认：
+<!--CARD:program_confirm-->
+{"title": "节目单预览", "program_name": "...", "ratio": "16:9", "mode": "full", "songs": [{"title":"...","artist":"...","status":"cached|need_download","duration":234}, ...], "total_duration": 2340}
+<!--ENDCARD-->
+
+对于元数据审核：
+<!--CARD:metadata_review-->
+{"title": "...", "description": "...", "tags": ["...","..."], "cover_prompt": "..."}
+<!--ENDCARD-->
+
+对于简单确认：
+<!--CARD:simple_confirm-->
+{"question": "确认开始合成？", "detail": "共9首歌，预计耗时15分钟"}
+<!--ENDCARD-->
+
+完成所有操作后，输出最终节目单：
+<!--RESULT-->
+{"title": "...", "description": "...", "tags": [...], "cover_prompt": "...", "program": [...], "mix_project_id": "...", "output_path": "..."}
+<!--ENDRESULT-->
+"""
+
+# 最多 ReAct 循环轮次
+MAX_TURNS = 40
+
+# ── Orchestrator 注册表（供 API 层查找活跃会话）──
+_active_orchestrators: dict[str, "ConversationOrchestrator"] = {}
+
+
+def get_orchestrator(session_id: str) -> "ConversationOrchestrator | None":
+    return _active_orchestrators.get(session_id)
+
+
+def remove_orchestrator(session_id: str) -> None:
+    _active_orchestrators.pop(session_id, None)
+
+
+# ── Orchestrator ──
+
+
+class ConversationOrchestrator:
+    """多轮对话编排器。每个活跃会话一个实例。"""
+
+    def __init__(
+        self,
+        session_id: str,
+        llm: LLMClient | None = None,
+        tools: ToolRegistry | None = None,
+    ) -> None:
+        self.session_id = session_id
+        self.llm = llm or get_llm_client()
+        self.tools = tools or tool_registry
+
+        # 用户输入队列
+        self.msg_in: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        # SSE 事件输出队列
+        self.events_out: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+        # 卡片响应机制
+        self._card_event: asyncio.Event = asyncio.Event()
+        self._card_response: dict[str, Any] | None = None
+        self._current_card_id: str | None = None
+
+        # 取消标志
+        self._cancelled = False
+        # 后台 task 引用
+        self._task: asyncio.Task | None = None
+
+        # LLM 对话历史（system prompt + 从 DB 加载的历史）
+        # 延迟到 start() 里异步加载，避免 __init__ 触发同步 IO
+        self._messages: list[dict[str, Any]] = []
+        self._messages_loaded: bool = False
+        # 下一条消息的序号（从 DB 现有最大 seq 推算）
+        self._next_seq: int = 1
+
+    # ── 公共 API ──
+
+    @property
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def is_waiting_card(self) -> bool:
+        return self._current_card_id is not None
+
+    @property
+    def current_card_id(self) -> str | None:
+        return self._current_card_id
+
+    async def start(self) -> None:
+        """启动后台编排任务。"""
+        if self.is_running:
+            return
+        # 首次启动时从 DB 加载历史消息，重建 _messages（崩溃/重启可恢复）
+        if not self._messages_loaded:
+            await self._load_messages()
+            self._messages_loaded = True
+        self._cancelled = False
+        _active_orchestrators[self.session_id] = self
+        self._task = asyncio.create_task(self._run_loop())
+        logger.info(
+            "[orchestrator %s] 已启动（历史 %d 条消息）",
+            self.session_id, len(self._messages),
+        )
+
+    async def cancel(self) -> None:
+        """取消当前执行。"""
+        self._cancelled = True
+        # 如果正在等卡片响应，触发取消
+        if self._current_card_id:
+            self._card_response = {"action": "cancel"}
+            self._card_event.set()
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        await self._emit({"type": "cancelled"})
+        remove_orchestrator(self.session_id)
+        logger.info("[orchestrator %s] 已取消", self.session_id)
+
+    async def send_message(self, content: str) -> None:
+        """发送用户消息到队列。"""
+        await self.msg_in.put({"role": "user", "content": content})
+
+    async def respond_card(self, card_id: str, response: dict[str, Any]) -> None:
+        """响应交互卡片。"""
+        if card_id != self._current_card_id:
+            logger.warning("卡片 ID 不匹配: %s != %s", card_id, self._current_card_id)
+            return
+        self._card_response = response
+        self._card_event.set()
+
+    # ── 事件循环 ──
+
+    async def _run_loop(self) -> None:
+        """主循环：消费 msg_in，驱动 LLM。"""
+        try:
+            while not self._cancelled:
+                # 等待用户输入
+                user_msg = await self.msg_in.get()
+                self._messages.append(user_msg)
+
+                # 驱动 ReAct 循环
+                await self._react_loop()
+
+                # 检查是否需要等待卡片
+                if self._current_card_id:
+                    await self._emit({"type": "status", "status": "waiting_card"})
+                    await self._card_event.wait()
+                    self._card_event.clear()
+
+                    card_resp = self._card_response or {}
+                    card_id = self._current_card_id
+                    self._current_card_id = None
+                    self._card_response = None
+
+                    if card_resp.get("action") == "cancel":
+                        await self._emit({"type": "cancelled"})
+                        break
+
+                    # 把卡片响应作为用户消息追加
+                    card_user_msg = {
+                        "role": "user",
+                        "content": f"[卡片 {card_id} 响应]: {json.dumps(card_resp, ensure_ascii=False)}",
+                    }
+                    self._messages.append(card_user_msg)
+                    await self._persist_message(card_user_msg)
+                    # 继续 ReAct 循环
+                    await self._react_loop()
+
+        except asyncio.CancelledError:
+            await self._emit({"type": "cancelled"})
+        except Exception as e:
+            logger.exception("[orchestrator %s] 异常", self.session_id)
+            await self._emit({"type": "error", "error": str(e), "recoverable": False})
+            await self._set_session_status("error", error=str(e)[:1000])
+        finally:
+            self._current_card_id = None
+            remove_orchestrator(self.session_id)
+
+    async def _react_loop(self) -> None:
+        """ReAct 循环：调用 LLM → 执行工具 → 循环。"""
+        tools_openai = self.tools.list_openai()
+
+        for turn in range(MAX_TURNS):
+            if self._cancelled:
+                break
+
+            # 调用 LLM（流式），带自动重试。
+            # 推理模型偶发返回 400（如历史里某轮 reasoning 缺失），重试能恢复会话，
+            # 避免一次网络/协议抖动就废掉整个长对话。
+            await self._emit({"type": "thinking_start"})
+            full_content = ""
+            full_reasoning = ""
+            tool_calls_acc: dict[int, dict[str, Any]] = {}
+            llm_failed = False
+
+            for attempt in range(1, 4):  # 最多 3 次
+                full_content = ""
+                full_reasoning = ""
+                tool_calls_acc = {}
+                try:
+                    async for chunk in self.llm.chat_stream(
+                        self._messages, tools=tools_openai, temperature=0.3,
+                    ):
+                        if self._cancelled:
+                            break
+                        if chunk["type"] == "text":
+                            full_content += chunk["content"]
+                            await self._emit({"type": "thinking", "text": chunk["content"]})
+                        elif chunk["type"] == "reasoning":
+                            # 推理模型的思维链，累加保存以便回传，不直接展示给用户
+                            full_reasoning += chunk["content"]
+                        elif chunk["type"] == "tool_call":
+                            idx = chunk["index"]
+                            if idx not in tool_calls_acc:
+                                tool_calls_acc[idx] = {
+                                    "id": chunk.get("id", ""),
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                }
+                            if chunk.get("id"):
+                                tool_calls_acc[idx]["id"] = chunk["id"]
+                            if chunk.get("name"):
+                                tool_calls_acc[idx]["function"]["name"] += chunk["name"]
+                            if chunk.get("arguments"):
+                                tool_calls_acc[idx]["function"]["arguments"] += chunk["arguments"]
+                        elif chunk["type"] == "done":
+                            break
+                    llm_failed = False
+                    break  # 成功，跳出重试
+                except Exception as e:
+                    llm_failed = True
+                    last_err = e
+                    logger.warning(
+                        "LLM 流式调用失败 (attempt %d/3): %s", attempt, e
+                    )
+                    if attempt < 3:
+                        await asyncio.sleep(1.0 * attempt)  # 退避
+
+            if llm_failed:
+                logger.error("LLM 流式调用最终失败: %s", last_err)
+                await self._emit({
+                    "type": "error",
+                    "error": f"LLM 调用失败: {last_err}",
+                    "recoverable": True,  # 会话仍可继续，用户可重发消息
+                })
+                # recoverable 错误不结束整个循环，只是放弃本轮 ReAct，
+                # 等待用户重新发消息触发下一轮（_messages 历史保留）
+                return
+
+            await self._emit({"type": "thinking_done"})
+
+            if self._cancelled:
+                break
+
+            # 检查卡片标记（在 content 中）
+            card = _extract_card(full_content)
+            if card:
+                # 保存 assistant 消息（去掉卡片标记部分）
+                clean_content = _strip_card_markers(full_content)
+                asst_msg = _make_assistant_msg(clean_content, full_reasoning)
+                self._messages.append(asst_msg)
+                await self._persist_message(asst_msg)
+                # 发出卡片
+                self._current_card_id = card["card_id"]
+                await self._emit({
+                    "type": "card",
+                    "card_id": card["card_id"],
+                    "card_type": card["card_type"],
+                    "data": card["data"],
+                })
+                return  # 暂停等待用户响应
+
+            # 检查最终结果标记
+            final = _extract_result(full_content)
+            if final:
+                clean_content = _strip_result_markers(full_content)
+                asst_msg = _make_assistant_msg(clean_content, full_reasoning)
+                self._messages.append(asst_msg)
+                await self._persist_message(asst_msg)
+                await self._emit({"type": "done", "program": final})
+                return
+
+            # 处理 tool_calls（按 index 排序，保证多工具调用顺序稳定）
+            tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+            if tool_calls:
+                # 保存 assistant 消息
+                asst_msg = _make_assistant_msg(
+                    full_content.strip() or None,
+                    full_reasoning,
+                    tool_calls=tool_calls,
+                )
+                self._messages.append(asst_msg)
+                await self._persist_message(asst_msg)
+
+                for tc in tool_calls:
+                    if self._cancelled:
+                        break
+                    fn = tc["function"]
+                    tool_name = fn["name"]
+                    try:
+                        args = json.loads(fn["arguments"]) if fn["arguments"] else {}
+                    except json.JSONDecodeError:
+                        args = {}
+
+                    await self._emit({
+                        "type": "tool_start",
+                        "tool": tool_name,
+                        "summary": _tool_summary(tool_name, args),
+                    })
+
+                    result_str = await self.tools.call(tool_name, args)
+                    try:
+                        result_obj = json.loads(result_str)
+                    except json.JSONDecodeError:
+                        result_obj = {"raw": result_str}
+
+                    await self._emit({
+                        "type": "tool_end",
+                        "tool": tool_name,
+                        "success": "error" not in result_obj,
+                        "result": result_obj,
+                    })
+
+                    tool_msg = {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": result_str,
+                    }
+                    self._messages.append(tool_msg)
+                    await self._persist_message(tool_msg)
+
+                continue  # 继续 ReAct 循环
+
+            # 没有 tool_calls，没有卡片，没有结果 — 纯文本回复
+            if full_content.strip():
+                asst_msg = _make_assistant_msg(full_content, full_reasoning)
+                self._messages.append(asst_msg)
+                await self._persist_message(asst_msg)
+                await self._emit({"type": "message", "text": full_content})
+            return  # 等待下一条用户消息
+
+    # ── 内部 ──
+
+    async def _emit(self, event: dict[str, Any]) -> None:
+        """推送 SSE 事件到输出队列。"""
+        try:
+            self.events_out.put_nowait(event)
+        except asyncio.QueueFull:
+            logger.warning("事件队列满，丢弃事件: %s", event.get("type"))
+
+    # ── 消息持久化（崩溃/重启后可恢复对话）──
+
+    async def _load_messages(self) -> None:
+        """从 DB 加载历史消息，重建 _messages。
+
+        system prompt 总是第一条；之后按 seq 顺序回放 user/assistant/tool。
+        这样 orchestrator 重启（或后端重启后用户继续发消息）时，LLM 能拿到
+        完整上下文，不必从头来过。
+        """
+        self._messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        try:
+            from app.db.session import db_session
+            from app.models import AgentMessage
+
+            async with db_session() as db:
+                rows = (
+                    await db.execute(
+                        sa.select(AgentMessage)
+                        .where(AgentMessage.session_id == self.session_id)
+                        .order_by(AgentMessage.seq.asc())
+                    )
+                ).scalars().all()
+
+            for m in rows:
+                self._messages.append(_db_row_to_message(m))
+                self._next_seq = max(self._next_seq, m.seq + 1)
+        except Exception as e:
+            logger.warning(
+                "[orchestrator %s] 加载历史消息失败（将从空会话开始）: %s",
+                self.session_id, e,
+            )
+
+    async def _persist_message(self, msg: dict[str, Any]) -> None:
+        """把一条消息落库。失败只记日志，不影响对话流程。"""
+        try:
+            from app.db.session import db_session
+            from app.models import AgentMessage
+
+            role = msg.get("role", "assistant")
+            row = AgentMessage(
+                session_id=self.session_id,
+                seq=self._next_seq,
+                role=role,
+                content=msg.get("content"),
+                reasoning_content=msg.get("reasoning_content"),
+                tool_calls_json=(
+                    json.dumps(msg["tool_calls"], ensure_ascii=False)
+                    if msg.get("tool_calls") else None
+                ),
+                tool_call_id=msg.get("tool_call_id"),
+            )
+            self._next_seq += 1
+            async with db_session() as db:
+                db.add(row)
+                await db.commit()
+        except Exception as e:
+            logger.warning(
+                "[orchestrator %s] 持久化消息失败: %s", self.session_id, e
+            )
+
+    async def _set_session_status(
+        self, status: str, error: str | None = None
+    ) -> None:
+        """更新会话状态（崩溃/异常后避免永远卡在 running）。"""
+        try:
+            from app.db.session import db_session
+            from app.models import AgentSession
+
+            async with db_session() as db:
+                s = await db.get(AgentSession, self.session_id)
+                if s:
+                    s.status = status
+                    if error is not None:
+                        s.error = error
+                    await db.commit()
+        except Exception as e:
+            logger.warning(
+                "[orchestrator %s] 更新会话状态失败: %s", self.session_id, e
+            )
+
+
+# ── 卡片/结果解析 ──
+
+
+def _db_row_to_message(m) -> dict[str, Any]:
+    """把 AgentMessage 数据库行还原为 LLM 消息 dict。"""
+    role = m.role or "assistant"
+    msg: dict[str, Any] = {"role": role}
+
+    if role == "tool":
+        # tool 消息：tool_call_id + content
+        msg["content"] = m.content or ""
+        if m.tool_call_id:
+            msg["tool_call_id"] = m.tool_call_id
+        return msg
+
+    content = m.content
+    if content is None:
+        content = "" if m.tool_calls_json else None
+    msg["content"] = content
+
+    # assistant 带工具调用时必须有 reasoning_content（推理模型硬性约束）
+    if m.tool_calls_json:
+        msg["reasoning_content"] = m.reasoning_content or ""
+        try:
+            msg["tool_calls"] = json.loads(m.tool_calls_json)
+        except json.JSONDecodeError:
+            msg["tool_calls"] = []
+    elif m.reasoning_content:
+        msg["reasoning_content"] = m.reasoning_content
+
+    return msg
+
+
+def _make_assistant_msg(
+    content: str | None,
+    reasoning: str = "",
+    tool_calls: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """构造 assistant 消息。
+
+    推理模型（DeepSeek-R1/GLM-4.5 等）的硬性约束：**任何带 tool_calls 的
+    assistant 消息都必须携带 reasoning_content 字段**（即使本次模型未输出
+    思维链也要补空串），否则下一轮请求会被 API 拒绝并返回 400：
+        "The `reasoning_content` in the thinking mode must be passed back."
+
+    对非推理模型无副作用（多余字段会被忽略）。
+    """
+    msg: dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls:
+        # 关键：带工具调用时强制附 reasoning_content（哪怕空串）
+        msg["reasoning_content"] = reasoning or ""
+        msg["tool_calls"] = [
+            {
+                "id": tc["id"],
+                "type": "function",
+                "function": tc["function"],
+            }
+            for tc in tool_calls
+        ]
+    elif reasoning:
+        msg["reasoning_content"] = reasoning
+    return msg
+
+
+def _extract_card(text: str) -> dict[str, Any] | None:
+    """从 LLM 文本中提取卡片标记。"""
+    import re
+    m = re.search(r'<!--CARD:(\w+)-->\s*\n?(.*?)\n?\s*<!--ENDCARD-->', text, re.DOTALL)
+    if not m:
+        return None
+    card_type = m.group(1)
+    try:
+        data = json.loads(m.group(2))
+    except json.JSONDecodeError:
+        data = {}
+    return {
+        "card_id": f"card_{uuid.uuid4().hex[:8]}",
+        "card_type": card_type,
+        "data": data,
+    }
+
+
+def _extract_result(text: str) -> dict[str, Any] | None:
+    """从 LLM 文本中提取最终结果标记。"""
+    import re
+    m = re.search(r'<!--RESULT-->\s*\n?(.*?)\n?\s*<!--ENDRESULT-->', text, re.DOTALL)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return None
+
+
+def _strip_card_markers(text: str) -> str:
+    import re
+    return re.sub(r'<!--CARD:.*?-->.*?<!--ENDCARD-->', '', text, flags=re.DOTALL).strip()
+
+
+def _strip_result_markers(text: str) -> str:
+    import re
+    return re.sub(r'<!--RESULT-->.*?<!--ENDRESULT-->', '', text, flags=re.DOTALL).strip()
+
+
+def _tool_summary(name: str, args: dict[str, Any]) -> str:
+    if name == "search_songs":
+        return f"搜索「{args.get('keyword', '')}」"
+    if name == "get_hot_songs":
+        return "获取热门歌曲"
+    if name == "download_song":
+        return f"下载「{args.get('title', args.get('source_id', ''))}」"
+    if name == "check_song_cache":
+        return "查询本地缓存"
+    if name == "check_clip_cache":
+        return "查询已有片段"
+    if name == "render_clip":
+        return "合成视频片段"
+    if name == "create_mix_project":
+        return f"拼接长视频（{len(args.get('clip_ids', []))}个片段）"
+    if name == "list_songs":
+        return "列出曲库歌曲"
+    if name == "list_wallpapers":
+        return "列出可用壁纸"
+    return name

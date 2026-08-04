@@ -86,6 +86,13 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "https://open.bigmodel.cn/api/paas/v4"
     LLM_MODEL: str = "glm-4-flash"
 
+    # ---- Agent 编排 LLM 配置（可选，未设置时复用上面的 LLM_* 配置）----
+    AGENT_LLM_API_KEY: Optional[str] = None
+    AGENT_LLM_BASE_URL: Optional[str] = None
+    AGENT_LLM_MODEL: Optional[str] = None
+    # Agent 是否自动执行（跳过方案确认）
+    AGENT_AUTO_EXECUTE: bool = False
+
     # ---- 便捷派生属性 ----
     @property
     def db_url(self) -> str:
