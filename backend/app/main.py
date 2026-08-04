@@ -9,6 +9,23 @@
 """
 from __future__ import annotations
 
+import asyncio
+import sys
+
+# ---- Windows 事件循环策略（必须在任何事件循环创建之前设置）----
+# asyncio.create_subprocess_exec 依赖 ProactorEventLoop，
+# 若默认策略被 uvicorn/第三方库改成 Selector 会抛 NotImplementedError。
+# 这里在最顶层先锁死正确策略。
+if sys.platform == "win32":
+    try:
+        if not isinstance(
+            asyncio.get_event_loop_policy(),
+            asyncio.WindowsProactorEventLoopPolicy,  # type: ignore[attr-defined]
+        ):
+            asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        pass
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI

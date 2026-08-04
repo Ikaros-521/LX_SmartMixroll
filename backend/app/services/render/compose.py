@@ -71,9 +71,22 @@ async def compose_clip(
     w, h = RESOLUTIONS.get(inp.ratio, RESOLUTIONS["16:9"])
 
     # 1. 探测音频时长 + 决定截取
+    import os as _os
+    audio_exists = _os.path.exists(inp.audio_path) if inp.audio_path else False
+    audio_size = _os.path.getsize(inp.audio_path) if audio_exists else -1
+    logger.info(
+        "探测音频时长: path=%s exists=%s size=%s",
+        inp.audio_path, audio_exists, audio_size,
+    )
     audio_dur = await probe_duration(inp.audio_path)
     if audio_dur is None or audio_dur <= 0:
-        return ComposeResult(False, "", 0, w, h, error="无法读取音频时长")
+        err = (
+            f"无法读取音频时长: path={inp.audio_path}, "
+            f"exists={audio_exists}, size={audio_size}B. "
+            f"请检查音频文件是否完整/损坏, 或确认 ffprobe/ffmpeg 是否已正确安装并可在 PATH 中调用"
+        )
+        logger.error(err)
+        return ComposeResult(False, "", 0, w, h, error=err)
 
     if inp.mode == "high_chorus" and inp.chorus_range:
         start_t, end_t = inp.chorus_range
