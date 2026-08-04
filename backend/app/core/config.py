@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     DEFAULT_VIDEO_BITRATE: str = "4500k"
     DEFAULT_PRESET: str = "medium"
     DEFAULT_FPS: int = 30
+    # 视频编码器：auto（自动探测，优先 NVENC）/ nvenc（强制硬件）/ libx264（强制CPU）/
+    # h264_nvenc / hevc_nvenc / libx265 等具体编码器名
+    VIDEO_ENCODER: str = "auto"
 
     # ---- 高潮检测 ----
     # 模式: energy（numpy 能量法，默认）/ llm（LLM 语义判断）

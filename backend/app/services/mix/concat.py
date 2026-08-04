@@ -119,12 +119,11 @@ async def _concat_simple(
     )
 
     await _progress(on_progress, 0.45, "拼接中")
+    from app.services.render.ffmpeg_args import video_encode_args, audio_encode_args
     args = [
         "-f", "concat", "-safe", "0", "-i", str(list_file),
-        "-c:v", "libx264", "-preset", settings.DEFAULT_PRESET,
-        "-b:v", settings.DEFAULT_VIDEO_BITRATE,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
+        *video_encode_args(),
+        *audio_encode_args(),
         "-movflags", "+faststart",
         str(out_path),
     ]
@@ -203,10 +202,8 @@ async def _concat_xfade(
         *inputs,
         "-filter_complex", filter_complex,
         "-map", final_v, "-map", final_a,
-        "-c:v", "libx264", "-preset", settings.DEFAULT_PRESET,
-        "-b:v", settings.DEFAULT_VIDEO_BITRATE,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
+        *video_encode_args(),
+        *audio_encode_args(),
         "-movflags", "+faststart",
         str(out_path),
     ]
@@ -244,9 +241,8 @@ async def _normalize_clip(
     args = [
         "-i", src,
         "-vf", vf,
-        "-c:v", "libx264", "-preset", settings.DEFAULT_PRESET,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
+        *video_encode_args(),
+        *audio_encode_args(),
     ]
     if ensure_audio:
         # 若源无音频，用 anullsrc 补一条静音轨，避免 concat/xfade 失败
@@ -263,9 +259,8 @@ async def _normalize_clip(
             "-i", src,
             "-f", "lavfi", "-t", "0.1", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
             "-vf", vf,
-            "-c:v", "libx264", "-preset", settings.DEFAULT_PRESET,
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
+            *video_encode_args(),
+            *audio_encode_args(),
             "-map", "0:v", "-map", "1:a",
             "-shortest",
             "-movflags", "+faststart", str(out),

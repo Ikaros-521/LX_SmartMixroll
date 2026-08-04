@@ -88,13 +88,12 @@ async def _convert_video_bg(
         f"crop={w}:{h},"
         f"fps={settings.DEFAULT_FPS},format=yuv420p"
     )
+    from app.services.render.ffmpeg_args import video_encode_args
     args = [
         "-i", src,
         "-vf", vf,
         "-an",  # 背景不要原音轨
-        "-c:v", "libx264",
-        "-preset", settings.DEFAULT_PRESET,
-        "-pix_fmt", "yuv420p",
+        *video_encode_args(),
         "-t", f"{max(duration, src_dur or duration):.2f}" if src_dur else f"{duration:.2f}",
         str(out),
     ]
@@ -129,9 +128,7 @@ async def _image_to_kenburns(
         "-loop", "1", "-i", src,
         "-vf", vf,
         "-t", f"{duration:.2f}",
-        "-c:v", "libx264",
-        "-preset", settings.DEFAULT_PRESET,
-        "-pix_fmt", "yuv420p",
+        *video_encode_args(),
         "-an",
         str(out),
     ]
@@ -157,13 +154,12 @@ async def _generate_gradient_bg(
         f"fps={fps}"
     )
     # drawgradients 在某些版本可能不可用，回退用 testsrc + 调色
+    from app.services.render.ffmpeg_args import video_encode_args
     args = [
         "-f", "lavfi",
         "-i", f"color=c=0x1a1a2e:s={w}x{h}:d={duration:.2f}:r={fps}",
         "-vf", f"format=yuv420p,fade=t=in:st=0:d=1",
-        "-c:v", "libx264",
-        "-preset", settings.DEFAULT_PRESET,
-        "-pix_fmt", "yuv420p",
+        *video_encode_args(),
         "-t", f"{duration:.2f}",
         str(out),
     ]

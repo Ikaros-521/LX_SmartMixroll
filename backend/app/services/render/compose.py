@@ -157,6 +157,8 @@ async def compose_clip(
     # 背景循环
     bg_args = ["-stream_loop", "-1", "-i", str(bg_path)] if is_loop else ["-i", str(bg_path)]
 
+    from app.services.render.ffmpeg_args import video_encode_args, audio_encode_args
+
     args = [
         *bg_args,                          # 输入 0：背景视频
         "-i", inp.audio_path,              # 输入 1：音频
@@ -164,12 +166,8 @@ async def compose_clip(
         "-filter_complex", f"[0:v]{vf}[v]",
         "-map", "[v]",
         "-map", "1:a",
-        "-c:v", "libx264",
-        "-preset", settings.DEFAULT_PRESET,
-        "-b:v", settings.DEFAULT_VIDEO_BITRATE,
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
+        *video_encode_args(),
+        *audio_encode_args(),
         "-shortest",
         "-t", f"{duration:.3f}",
         "-movflags", "+faststart",

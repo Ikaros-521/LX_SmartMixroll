@@ -180,6 +180,12 @@ LX_SmartMixroll/
 - 多维度筛选（风格/歌手/热度/标签）+ 4 种排序 + 拖拽自定义顺序
 - 拼接：concat（最快）/ fade / xfade（交叉淡化，推荐）
 
+### 硬件加速（NVENC）
+- 自动探测 NVIDIA NVENC（RTX GPU），不支持时降级 CPU libx264
+- 启动时实际编码测试验证（不只查列表，避免驱动不匹配的误判）
+- 默认 h264_nvenc preset p4，所有合成/拼接统一走硬件编码
+- 通过 `VIDEO_ENCODER` 配置：`auto`(默认)/`nvenc`/`libx264`/具体编码器名
+
 ## 配置说明
 
 关键配置项（`backend/.env`）：
@@ -187,10 +193,7 @@ LX_SmartMixroll/
 | 配置 | 说明 |
 |---|---|
 | `FFMPEG_BIN` | ffmpeg 路径（需带 libass） |
-| `CHORUS_DETECT_MODE` | 高潮检测：`energy` / `llm` |
-| `LLM_API_KEY` | LLM 接口 key（OpenAI 兼容，用于 llm 高潮检测） |
-| `LLM_BASE_URL` | LLM 接口地址（默认智谱 GLM） |
-| `LLM_MODEL` | 模型名（默认 glm-4-flash） |
+| `VIDEO_ENCODER` | 视频编码器：`auto`(默认,优先NVENC) / `nvenc` / `libx264` |
 | `MAX_RENDER_CONCURRENCY` | 合成任务并发上限 |
 
 ### 启用 LLM 高潮检测

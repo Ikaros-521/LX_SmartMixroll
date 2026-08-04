@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import clips, jobs, media, mix, pipelines, songs, templates, wallpapers
+from app.api.routes import clips, jobs, media, mix, pipelines, songs, system, templates, wallpapers
 from app.core.config import settings
 from app.core.logging import get_logger, setup_logging
 from app.db import close_db, init_db
@@ -32,6 +32,17 @@ async def lifespan(app: FastAPI):
     logger.info("数据库就绪")
 
     register_default_tasks()
+
+    # 探测视频编码器（NVENC 优先，不支持降级 CPU）
+    try:
+        from app.services.render.hwaccel import detect_encoder
+        enc = await detect_encoder()
+        logger.info(
+            "视频编码器: %s (%s, %s) — %s",
+            enc.video_encoder, enc.name, enc.preset, enc.reason,
+        )
+    except Exception as e:
+        logger.warning("编码器探测失败，将使用 CPU 默认: %s", e)
 
     n = await task_manager.recover_interrupted()
     if n:
@@ -141,6 +152,7 @@ def create_app() -> FastAPI:
     app.include_router(pipelines.router, prefix=prefix)
     app.include_router(jobs.router, prefix=prefix)
     app.include_router(media.router, prefix=prefix)
+    app.include_router(system.router, prefix=prefix)
 
     @app.get("/health", tags=["meta"])
     async def health() -> dict:
