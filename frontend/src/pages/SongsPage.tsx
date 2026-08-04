@@ -48,6 +48,11 @@ export default function SongsPage() {
   const [loginCookie, setLoginCookie] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
 
+  // 搜索结果的试听播放
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [previewPlayingKey, setPreviewPlayingKey] = useState<string | null>(null);
+  const [previewLoadingKey, setPreviewLoadingKey] = useState<string | null>(null);
+
   // 打开搜索弹窗时查询登录状态
   const handleOpenSearch = () => {
     setSearchOpen(true);
@@ -91,6 +96,39 @@ export default function SongsPage() {
       message.success('已登出');
     } catch (e: any) {
       message.error(e.message);
+    }
+  };
+
+  // 搜索结果中的试听播放
+  const handlePreviewPlay = async (meta: SongMeta) => {
+    const key = `${meta.source}:${meta.source_id}`;
+    const audio = previewAudioRef.current;
+    if (!audio) return;
+
+    // 点击同一首：切换 播放/暂停
+    if (previewPlayingKey === key) {
+      if (audio.paused) {
+        audio.play().catch(() => {});
+      } else {
+        audio.pause();
+      }
+      return;
+    }
+
+    // 切换歌曲：先停止当前
+    audio.pause();
+    setPreviewPlayingKey(null);
+    setPreviewLoadingKey(key);
+
+    try {
+      const res = await songsApi.previewUrl(meta.source, meta.source_id);
+      audio.src = res.url;
+      audio.play().catch(() => message.error('试听播放失败'));
+      setPreviewPlayingKey(key);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setPreviewLoadingKey(null);
     }
   };
 
@@ -409,6 +447,8 @@ export default function SongsPage() {
           setSearchStep('input');
           setSearchResults([]);
           setSelectedMetaKeys([]);
+          previewAudioRef.current?.pause();
+          setPreviewPlayingKey(null);
         }}
         footer={
           searchStep === 'input'
@@ -432,6 +472,8 @@ export default function SongsPage() {
                     setSearchStep('input');
                     setSearchResults([]);
                     setSelectedMetaKeys([]);
+                    previewAudioRef.current?.pause();
+                    setPreviewPlayingKey(null);
                   }}
                 >
                   返回重新搜索
@@ -441,6 +483,8 @@ export default function SongsPage() {
                   setSearchStep('input');
                   setSearchResults([]);
                   setSelectedMetaKeys([]);
+                  previewAudioRef.current?.pause();
+                  setPreviewPlayingKey(null);
                 }}>
                   取消
                 </Button>,
@@ -598,7 +642,25 @@ export default function SongsPage() {
                 onChange: (keys) => setSelectedMetaKeys(keys as string[]),
               }}
               columns={[
-                { title: '标题', dataIndex: 'title', ellipsis: true, width: 200 },
+                {
+                  title: '试听', width: 55, align: 'center' as const,
+                  render: (_: any, r: SongMeta) => {
+                    const key = `${r.source}:${r.source_id}`;
+                    const loading = previewLoadingKey === key;
+                    const playing = previewPlayingKey === key;
+                    return (
+                      <Button
+                        type="text"
+                        size="small"
+                        loading={loading}
+                        icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                        style={{ color: playing ? '#1677ff' : undefined, fontSize: 18 }}
+                        onClick={() => handlePreviewPlay(r)}
+                      />
+                    );
+                  },
+                },
+                { title: '标题', dataIndex: 'title', ellipsis: true, width: 180 },
                 { title: '歌手', dataIndex: 'artist', width: 120 },
                 { title: '专辑', dataIndex: 'album', width: 140, ellipsis: true },
                 {
@@ -715,7 +777,7 @@ export default function SongsPage() {
         </Form>
       </Modal>
 
-      {/* 隐藏的 audio 元素 */}
+      {/* 隐藏的 audio 元素（曲库播放器） */}
       <audio
         ref={audioRef}
         onPlay={() => setIsPlaying(true)}
@@ -733,6 +795,18 @@ export default function SongsPage() {
         onError={() => {
           setIsPlaying(false);
           message.error('音频加载失败，文件可能已损坏或不存在');
+        }}
+      />
+
+      {/* 隐藏的 audio 元素（搜索结果试听） */}
+      <audio
+        ref={previewAudioRef}
+        onEnded={() => setPreviewPlayingKey(null)}
+        onPause={() => setPreviewPlayingKey(null)}
+        onError={() => {
+          setPreviewPlayingKey(null);
+          setPreviewLoadingKey(null);
+          message.error('试听加载失败，该歌曲可能无版权');
         }}
       />
 

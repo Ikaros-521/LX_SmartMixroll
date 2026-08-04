@@ -155,6 +155,29 @@ async def search_songs(body: SongSearchRequest) -> dict:
     return {"job_id": job_id, "ok": True}
 
 
+@router.get("/preview-url")
+async def get_preview_url(source: str, source_id: str) -> dict:
+    """获取歌曲试听 URL（用于搜索结果中直接试听，无需先下载）。"""
+    from app.services.providers import get_provider
+
+    provider = get_provider(source)
+    if provider is None:
+        raise HTTPException(400, f"未知音乐源: {source}")
+
+    if not hasattr(provider, "get_audio_url"):
+        raise HTTPException(400, f"该音乐源不支持试听: {source}")
+
+    try:
+        url = await provider.get_audio_url(source_id)
+    except Exception as e:
+        raise HTTPException(500, f"获取试听URL失败: {e}")
+
+    if not url:
+        raise HTTPException(404, "无法获取试听URL（该歌曲可能需要VIP或暂无资源）")
+
+    return {"url": url}
+
+
 @router.post("/search-preview")
 async def search_preview(body: SongSearchPreviewRequest) -> dict:
     """纯搜索预览：调用音乐源搜索，直接返回结果列表（不写库、不创建任务）。"""
