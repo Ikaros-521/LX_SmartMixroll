@@ -203,19 +203,23 @@ async def compose_clip(
 
 
 def _default_style(ratio: str) -> SubtitleStyle:
-    """按宽高比给默认字幕样式。"""
+    """按宽高比给默认字幕样式（保持与 SubtitleStyle 默认可读性一致）。"""
     if ratio == "9:16":
         return SubtitleStyle(
             fontsize=52,
             alignment=2,
             margin_v=180,
-            outline=2.5,
+            outline=5.0,
+            shadow=3.0,
+            bold=-1,
         )
     return SubtitleStyle(
         fontsize=56,
         alignment=2,
         margin_v=90,
-        outline=2.5,
+        outline=5.0,
+        shadow=3.0,
+        bold=-1,
     )
 
 

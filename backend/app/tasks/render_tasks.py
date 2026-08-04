@@ -80,6 +80,25 @@ async def render_clip(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def _pick_random_wallpaper(session, ratio: str | None = None) -> Wallpaper | None:
+    """从素材库随机选一个可用的壁纸（status=ready 且有本地文件）。"""
+    import random
+    from sqlalchemy import select, func
+
+    q = select(Wallpaper).where(
+        Wallpaper.status == "ready",
+        Wallpaper.local_path.isnot(None),
+    )
+    # 统计总数后随机偏移
+    cq = select(func.count()).select_from(q.subquery())
+    total = (await session.execute(cq)).scalar() or 0
+    if total <= 0:
+        return None
+    offset = random.randint(0, total - 1)
+    wp = (await session.execute(q.offset(offset).limit(1))).scalar_one_or_none()
+    return wp
+
+
 async def _do_render(
     job_id: str,
     payload: dict,
@@ -105,12 +124,30 @@ async def _do_render(
         artist = song.artist or ""
         lrc_path = song.lrc_path
 
-        # 读 Wallpaper（可选）
+        # 读 Wallpaper：手动指定优先；否则从素材库随机选一个
         bg_path = None
+        chosen_wp_id = wallpaper_id
         if wallpaper_id:
             wp = await s.get(Wallpaper, wallpaper_id)
             if wp and wp.local_path:
                 bg_path = wp.local_path
+            else:
+                logger.warning("[render_clip %s] 指定 wallpaper_id=%s 无效，尝试随机选择", job_id, wallpaper_id)
+        if not bg_path:
+            wp = await _pick_random_wallpaper(s, ratio)
+            if wp:
+                bg_path = wp.local_path
+                chosen_wp_id = wp.id
+                logger.info("[render_clip %s] 随机选中壁纸 id=%s path=%s", job_id, wp.id, Path(wp.local_path).name)
+            else:
+                logger.info("[render_clip %s] 素材库无可用壁纸，将使用渐变兜底背景", job_id)
+
+        # 把最终用的 wallpaper_id 写回 Clip（便于前端展示）
+        if clip_id and chosen_wp_id:
+            await s.execute(
+                sa.update(Clip).where(Clip.id == clip_id).values(wallpaper_id=chosen_wp_id)
+            )
+            await s.commit()
 
     if not audio_path:
         raise ValueError("歌曲缺少音频文件 (audio_path 为空)")

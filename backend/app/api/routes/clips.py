@@ -159,6 +159,21 @@ async def trigger_render_batch(
     skipped: list[dict] = []
     job_ids: list[str] = []
 
+    import random as _random
+    from sqlalchemy import func as _func
+
+    async def _random_wp_id() -> str | None:
+        q = select(Wallpaper.id).where(
+            Wallpaper.status == "ready", Wallpaper.local_path.isnot(None),
+        )
+        total = (await session.execute(
+            select(_func.count()).select_from(q.subquery())
+        )).scalar() or 0
+        if total <= 0:
+            return None
+        off = _random.randint(0, total - 1)
+        return (await session.execute(q.offset(off).limit(1))).scalar_one_or_none()
+
     for sid in song_ids:
         song = await session.get(Song, sid)
         if not song:
@@ -184,8 +199,10 @@ async def trigger_render_batch(
                 })
                 continue
 
+        wp_id = await _random_wp_id()
         clip = Clip(
             song_id=sid,
+            wallpaper_id=wp_id,
             template_id=template_id,
             ratio=ratio,
             mode=mode,
@@ -199,6 +216,7 @@ async def trigger_render_batch(
             JOB_RENDER_CLIP,
             {
                 "song_id": sid,
+                "wallpaper_id": wp_id,
                 "template_id": template_id,
                 "clip_id": clip.id,
                 "ratio": ratio,
@@ -206,7 +224,7 @@ async def trigger_render_batch(
             },
         )
         job_ids.append(job_id)
-        created.append({"song_id": sid, "clip_id": clip.id, "job_id": job_id})
+        created.append({"song_id": sid, "clip_id": clip.id, "job_id": job_id, "wallpaper_id": wp_id})
 
     return {
         "created": created,

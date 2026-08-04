@@ -192,8 +192,10 @@ async def _stage_render(
     job_id: str, song_ids: list[str], ratio: str, mode: str, skip_existing: bool
 ) -> dict:
     """阶段2：批量合成。为每首歌创建 Clip + 提交并等待合成任务。"""
+    import random as _random
+    from sqlalchemy import func as _func
     from app.api.deps import get_default_template
-    from app.models import Clip
+    from app.models import Clip, Wallpaper
     from app.models.job import JOB_RENDER_CLIP
 
     async with db_session() as s:
@@ -202,8 +204,21 @@ async def _stage_render(
     if not template_id:
         raise RuntimeError("无默认模板")
 
-    # 为每首歌创建 Clip
-    clip_specs: list[tuple[str, str]] = []  # (song_id, clip_id)
+    async def _random_wp_id(session) -> str | None:
+        """从素材库随机挑一个可用壁纸 id。"""
+        q = sa.select(Wallpaper.id).where(
+            Wallpaper.status == "ready", Wallpaper.local_path.isnot(None),
+        )
+        total = (await session.execute(
+            sa.select(_func.count()).select_from(q.subquery())
+        )).scalar() or 0
+        if total <= 0:
+            return None
+        off = _random.randint(0, total - 1)
+        return (await session.execute(q.offset(off).limit(1))).scalar_one_or_none()
+
+    # 为每首歌创建 Clip（每个 Clip 随机分配一个壁纸）
+    clip_specs: list[tuple[str, str, str | None]] = []  # (song_id, clip_id, wp_id)
     async with db_session() as s:
         for sid in song_ids:
             # skip_existing 检查
@@ -216,21 +231,22 @@ async def _stage_render(
                 )
                 existing_clip = exist.scalar_one_or_none()
                 if existing_clip:
-                    clip_specs.append((sid, existing_clip.id))
+                    clip_specs.append((sid, existing_clip.id, existing_clip.wallpaper_id))
                     continue
+            wp_id = await _random_wp_id(s)
             clip = Clip(
-                song_id=sid, template_id=template_id,
+                song_id=sid, wallpaper_id=wp_id, template_id=template_id,
                 ratio=ratio, mode=mode, status="pending",
             )
             s.add(clip)
             await s.commit()
             await s.refresh(clip)
-            clip_specs.append((sid, clip.id))
+            clip_specs.append((sid, clip.id, wp_id))
 
     # 逐个提交并等待（受全局并发信号量限制）
     rendered_clip_ids: list[str] = []
     total = len(clip_specs)
-    for i, (sid, cid) in enumerate(clip_specs):
+    for i, (sid, cid, wp_id) in enumerate(clip_specs):
         pct = 0.36 + (i / max(1, total)) * 0.54
         # 取歌名用于进度显示
         async with db_session() as s:
@@ -242,8 +258,8 @@ async def _stage_render(
         try:
             render_job_id = await task_manager.submit(
                 JOB_RENDER_CLIP,
-                {"song_id": sid, "template_id": template_id, "clip_id": cid,
-                 "ratio": ratio, "mode": mode},
+                {"song_id": sid, "wallpaper_id": wp_id, "template_id": template_id,
+                 "clip_id": cid, "ratio": ratio, "mode": mode},
             )
             await _wait_subjob(render_job_id, timeout=300)
             rendered_clip_ids.append(cid)

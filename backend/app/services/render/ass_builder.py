@@ -53,18 +53,24 @@ def _ass_color(hex_color: str, alpha: int = 0) -> str:
 
 @dataclass
 class SubtitleStyle:
-    """字幕样式配置。"""
+    """字幕样式配置。
+
+    可读性要点：
+    - 避免纯白字体（在浅色背景会糊成一片），用暖白/淡黄白；
+    - 描边必须足够粗（>=4），颜色纯黑，形成强对比；
+    - 再加一层黑色阴影，即便背景有复杂纹理也能辨认。
+    """
     fontname: str = "Microsoft YaHei"
     fontsize: int = 56
-    primary_color: str = "FFFFFF"      # 当前行（高亮）#RRGGBB
+    primary_color: str = "FFFBE6"      # 当前行（高亮）暖白/淡黄白，避免纯白糊底
     secondary_color: str = "FFFFFF"    # 未唱/即将唱
-    outline_color: str = "000000"
-    back_color: str = "000000"         # 阴影/背景
-    alpha_active: int = 0              # 当前行透明度
-    alpha_inactive: int = 99           # 非当前行透明度（约 60%）
-    bold: int = 1
-    outline: float = 2.5
-    shadow: float = 1.0
+    outline_color: str = "000000"      # 纯黑描边（必须与字体强对比）
+    back_color: str = "000000"         # 阴影/背景也用纯黑
+    alpha_active: int = 0              # 当前行不透明
+    alpha_inactive: int = 120          # 非当前行更透明（约 47%）
+    bold: int = -1                     # -1 表示启用粗体，笔画更厚更清晰
+    outline: float = 5.0               # 加粗描边，保证对比度
+    shadow: float = 3.0                # 更深的阴影层
     alignment: int = 2                 # ASS: 1左下 2中下 ... 8上中
     margin_v: int = 80                 # 垂直边距
     margin_l: int = 60
