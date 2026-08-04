@@ -18,6 +18,9 @@ export const wallpapersApi = {
 
   remove: (id: string) => api.delete(`/wallpapers/${id}`).then((r) => r.data),
 
+  removeBatch: (ids: string[]) =>
+    api.post<{ message: string }>('/wallpapers/batch-delete', { ids }).then((r) => r.data),
+
   search: (keyword: string, source = 'pexels', limit = 20, theme?: string) =>
     api
       .post<{ job_id: string; ok: boolean }>('/wallpapers/search', {

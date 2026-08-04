@@ -39,6 +39,8 @@ export default function WallpapersPage() {
 
   const [preview, setPreview] = useState<Wallpaper | null>(null);
 
+  const [selectedWallpaperIds, setSelectedWallpaperIds] = useState<string[]>([]);
+
   const { data, isLoading } = useQuery({
     queryKey: ['wallpapers', filters, page],
     queryFn: () => wallpapersApi.list({ ...filters, page, page_size: 20 }),
@@ -74,6 +76,16 @@ export default function WallpapersPage() {
   const delMut = useMutation({
     mutationFn: (id: string) => wallpapersApi.remove(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['wallpapers'] }),
+  });
+
+  const batchDelMut = useMutation({
+    mutationFn: (ids: string[]) => wallpapersApi.removeBatch(ids),
+    onSuccess: (res) => {
+      message.success(res.message);
+      setSelectedWallpaperIds([]);
+      qc.invalidateQueries({ queryKey: ['wallpapers'] });
+    },
+    onError: (e: Error) => message.error(e.message),
   });
 
   const statusTag = (s: Wallpaper['status']) => {
@@ -113,6 +125,21 @@ export default function WallpapersPage() {
           导入本地
         </Button>
         <Button onClick={() => setSearchOpen(true)}>在线爬取</Button>
+        <Popconfirm
+          title={`确认删除选中的 ${selectedWallpaperIds.length} 张壁纸？`}
+          onConfirm={() => batchDelMut.mutate(selectedWallpaperIds)}
+          okText="确认删除"
+          cancelText="取消"
+          disabled={selectedWallpaperIds.length === 0}
+        >
+          <Button
+            danger
+            disabled={selectedWallpaperIds.length === 0}
+            loading={batchDelMut.isPending}
+          >
+            批量删除{selectedWallpaperIds.length > 0 && ` (${selectedWallpaperIds.length})`}
+          </Button>
+        </Popconfirm>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           支持视频（mp4/mov/...）和图片（jpg/png）。图片会自动转 Ken Burns 动态效果。
         </Typography.Text>
@@ -122,6 +149,10 @@ export default function WallpapersPage() {
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items}
+        rowSelection={{
+          selectedRowKeys: selectedWallpaperIds,
+          onChange: (keys) => setSelectedWallpaperIds(keys as string[]),
+        }}
         pagination={{
           current: page, pageSize: 20, total: data?.total ?? 0,
           onChange: setPage, showTotal: (t) => `共 ${t} 条`,

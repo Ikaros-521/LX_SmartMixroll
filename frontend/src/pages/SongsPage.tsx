@@ -197,6 +197,16 @@ export default function SongsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['songs'] }),
   });
 
+  const batchDelMut = useMutation({
+    mutationFn: (ids: string[]) => songsApi.removeBatch(ids),
+    onSuccess: (res) => {
+      message.success(res.message);
+      setSelectedSongIds([]);
+      qc.invalidateQueries({ queryKey: ['songs'] });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const batchRenderMut = useMutation({
     mutationFn: (v: { ratio: '16:9' | '9:16'; mode: 'full' | 'high_chorus' }) =>
       clipsApi.renderBatch({
@@ -303,6 +313,21 @@ export default function SongsPage() {
         >
           批量合成{selectedSongIds.length > 0 && ` (${selectedSongIds.length})`}
         </Button>
+        <Popconfirm
+          title={`确认删除选中的 ${selectedSongIds.length} 首歌曲？`}
+          onConfirm={() => batchDelMut.mutate(selectedSongIds)}
+          okText="确认删除"
+          cancelText="取消"
+          disabled={selectedSongIds.length === 0}
+        >
+          <Button
+            danger
+            disabled={selectedSongIds.length === 0}
+            loading={batchDelMut.isPending}
+          >
+            批量删除{selectedSongIds.length > 0 && ` (${selectedSongIds.length})`}
+          </Button>
+        </Popconfirm>
       </Space>
 
       <Table<Song>
