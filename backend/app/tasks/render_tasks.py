@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+import asyncio
 import sqlalchemy as sa
 
 from app.core.logging import get_logger
@@ -174,15 +175,21 @@ async def _do_render(
 
     # 4. 进度回调（映射 0.1~0.95）
     last = [0.1]
+    # 回调会在 ffmpeg 子线程里被调用，需要拿到当前事件循环把协程调度回来。
+    # 在此处（仍在事件循环里）捕获 loop，避免子线程里拿不到 running loop。
+    main_loop = asyncio.get_running_loop()
 
     def on_progress(p: float) -> None:
         mapped = 0.1 + p * 0.85
         if mapped - last[0] > 0.05:
             last[0] = mapped
-            # 这里不能 await（回调是同步的），用 create_task
-            import asyncio
-            asyncio.create_task(
-                task_manager.update_progress(job_id, mapped, f"合成中 {int(p*100)}%")
+            # on_progress 是同步回调（在 ffmpeg 子线程里跑），不能直接 await，
+            # 也不能用 asyncio.create_task（子线程无 running loop，且会产生
+            # 「coroutine was never awaited」的 RuntimeWarning）。改用
+            # run_coroutine_threadsafe 把协程安全地调度回主事件循环。
+            asyncio.run_coroutine_threadsafe(
+                task_manager.update_progress(job_id, mapped, f"合成中 {int(p*100)}%"),
+                main_loop,
             )
 
     # 5. 高潮检测（high_chorus 模式且未指定区间时）
