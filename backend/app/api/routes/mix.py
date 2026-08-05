@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Optional
 
 import sqlalchemy as sa
@@ -10,12 +11,23 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession
+from app.core.config import settings
 from app.models import MixItem, MixProject
 from app.models.job import JOB_RENDER_MIX
 from app.schemas import MixProjectCreate, Ok
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/mix", tags=["mix"])
+
+
+def _resolve_local_path(rel_or_abs: str | None) -> str | None:
+    """把相对路径解析为本地绝对路径（用于前后端同机时直接打开）。"""
+    if not rel_or_abs:
+        return None
+    p = Path(rel_or_abs)
+    if not p.is_absolute():
+        p = (settings.media_dir / p).resolve()
+    return str(p) if p.exists() else str(p)
 
 
 def _serialize(p: MixProject, include_items: bool = False) -> dict[str, Any]:
@@ -25,6 +37,7 @@ def _serialize(p: MixProject, include_items: bool = False) -> dict[str, Any]:
         "ratio": p.ratio,
         "rule": json.loads(p.rule_json) if p.rule_json else {},
         "output_path": p.output_path,
+        "output_local_path": _resolve_local_path(p.output_path),
         "total_duration": p.total_duration,
         "clip_count": p.clip_count,
         "status": p.status,
@@ -33,7 +46,9 @@ def _serialize(p: MixProject, include_items: bool = False) -> dict[str, Any]:
         "publish_description": p.publish_description,
         "publish_tags": json.loads(p.publish_tags_json) if p.publish_tags_json else [],
         "cover_landscape_path": p.cover_landscape_path,
+        "cover_landscape_local_path": _resolve_local_path(p.cover_landscape_path),
         "cover_portrait_path": p.cover_portrait_path,
+        "cover_portrait_local_path": _resolve_local_path(p.cover_portrait_path),
         "created_at": p.created_at.isoformat() if p.created_at else None,
     }
     if include_items:

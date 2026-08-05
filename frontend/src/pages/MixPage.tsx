@@ -12,11 +12,16 @@ import {
   Table,
   Tag,
   Typography,
+  Tooltip,
   App,
 } from 'antd';
-import { DownloadOutlined, PlayCircleOutlined, EyeOutlined, ShareAltOutlined } from '@ant-design/icons';
+import {
+  DownloadOutlined, PlayCircleOutlined, EyeOutlined, ShareAltOutlined,
+  FolderOpenOutlined, CopyOutlined,
+} from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
+import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import SortableClipList from '@/components/SortableClipList';
 import PublishDrawer from '@/components/PublishDrawer';
@@ -98,6 +103,21 @@ export default function MixPage() {
     mutationFn: (id: string) => mixApi.remove(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['mix'] }),
   });
+
+  const openPathMut = useMutation({
+    mutationFn: ({ path, select }: { path: string; select?: boolean }) =>
+      systemApi.openPath({ path, select_in_folder: select }),
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const copyPath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      message.success('路径已复制到剪贴板');
+    } catch {
+      message.error('复制失败，请手动复制');
+    }
+  };
 
   const previewMut = useMutation({
     mutationFn: (id: string) => mixApi.previewProject(id),
@@ -187,8 +207,8 @@ export default function MixPage() {
           },
           { title: '状态', dataIndex: 'status', width: 90, render: (_, r) => statusTag(r.status) },
           {
-            title: '操作', width: 260, render: (_, r) => (
-              <Space size="small">
+            title: '操作', width: 340, render: (_, r) => (
+              <Space size="small" wrap>
                 <Button type="link" size="small" icon={<EyeOutlined />}
                   onClick={() => previewMut.mutate(r.id)}
                   loading={previewMut.isPending && previewMut.variables === r.id}
@@ -205,6 +225,20 @@ export default function MixPage() {
                 >
                   播放
                 </Button>
+                <Tooltip title="在资源管理器中打开（前后端需在同一台机器）">
+                  <Button
+                    type="link" size="small" icon={<FolderOpenOutlined />}
+                    disabled={!r.output_path}
+                    onClick={async () => {
+                      const full = await mixApi.get(r.id);
+                      if (full.output_local_path) {
+                        openPathMut.mutate({ path: full.output_local_path, select: true });
+                      }
+                    }}
+                  >
+                    文件夹
+                  </Button>
+                </Tooltip>
                 <Button
                   type="link" size="small"
                   disabled={r.status === 'rendering' || r.status === 'queued'}
@@ -347,11 +381,37 @@ export default function MixPage() {
         width={detailProject?.ratio === '9:16' ? 420 : 860}
         extra={
           detailProject?.output_path && (
-            <Button icon={<DownloadOutlined />}
-              href={`${mediaUrl(detailProject.output_path)}&download=true`}
-            >
-              下载
-            </Button>
+            <Space size="small">
+              {detailProject.output_local_path && (
+                <>
+                  <Tooltip title="在文件夹中选中文件">
+                    <Button
+                      icon={<FolderOpenOutlined />}
+                      onClick={() => openPathMut.mutate({
+                        path: detailProject.output_local_path!,
+                        select: true,
+                      })}
+                      loading={openPathMut.isPending}
+                    >
+                      打开文件夹
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title="复制本地路径到剪贴板">
+                    <Button
+                      icon={<CopyOutlined />}
+                      onClick={() => copyPath(detailProject.output_local_path!)}
+                    >
+                      复制路径
+                    </Button>
+                  </Tooltip>
+                </>
+              )}
+              <Button icon={<DownloadOutlined />}
+                href={`${mediaUrl(detailProject.output_path)}&download=true`}
+              >
+                下载
+              </Button>
+            </Space>
           )
         }
       >
@@ -371,6 +431,32 @@ export default function MixPage() {
               {detailProject.ratio} · {detailProject.clip_count} 个片段 ·{' '}
               {fmtDur(detailProject.total_duration)}
             </Typography.Text>
+            {detailProject.output_local_path && (
+              <div style={{
+                marginTop: 12,
+                padding: '8px 12px',
+                background: '#f5f5f5',
+                borderRadius: 6,
+                fontSize: 12,
+                fontFamily: 'monospace',
+                wordBreak: 'break-all',
+                color: '#666',
+              }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  📁 本地路径：
+                </Typography.Text>
+                <br />
+                {detailProject.output_local_path}
+              </div>
+            )}
+            {detailProject.output_local_path && (
+              <Typography.Paragraph
+                type="secondary"
+                style={{ marginTop: 8, fontSize: 12 }}
+              >
+                💡 若浏览器播放卡顿，可点击「打开文件夹」直接用本地播放器打开，省去下载。
+              </Typography.Paragraph>
+            )}
           </div>
         )}
       </Drawer>
