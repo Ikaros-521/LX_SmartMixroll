@@ -5,7 +5,7 @@ import json
 from typing import Any, Optional
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -231,6 +231,104 @@ async def import_local_wallpaper(
     session.add(wp)
     await session.commit()
     return _serialize(wp)
+
+
+# 允许上传的扩展名（与导入/合成兼容的格式一致）
+_ALLOWED_UPLOAD_EXT = {
+    # 视频
+    ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".flv",
+    # 图片
+    ".jpg", ".jpeg", ".png", ".webp", ".bmp",
+}
+
+
+@router.post("/upload")
+async def upload_wallpapers(
+    files: list[UploadFile] = File(...),
+    theme: Optional[str] = Form(None),
+    session: AsyncSession = Depends(DbSession),
+) -> dict:
+    """多文件拖拽上传导入。
+
+    - 支持同时上传多个视频/图片文件
+    - 自动按扩展名过滤非法文件
+    - 保存到 data/wallpapers，探测分辨率/时长后入库
+    """
+    from pathlib import Path
+
+    from app.core.config import media_subdir
+
+    if not files:
+        raise HTTPException(400, "未收到任何文件")
+
+    wp_dir = media_subdir("wallpapers")
+    created: list[dict] = []
+    skipped: list[dict] = []
+
+    for f in files:
+        original = f.filename or "unnamed"
+        ext = Path(original).suffix.lower()
+        if ext not in _ALLOWED_UPLOAD_EXT:
+            skipped.append({"filename": original, "reason": f"不支持的格式: {ext}"})
+            continue
+
+        # 避免重名
+        dst = wp_dir / Path(original).name
+        i = 1
+        while dst.exists():
+            dst = wp_dir / f"{Path(original).stem}_{i}{ext}"
+            i += 1
+
+        # 流式写入磁盘
+        try:
+            with open(dst, "wb") as out:
+                while True:
+                    chunk = await f.read(1024 * 1024)  # 1MB
+                    if not chunk:
+                        break
+                    out.write(chunk)
+        except Exception as e:  # noqa: BLE001
+            # 写入失败则清理半成品文件
+            try:
+                dst.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            skipped.append({"filename": original, "reason": f"保存失败: {e}"})
+            continue
+        finally:
+            await f.close()
+
+        local_path = str(dst)
+
+        # 探测媒体信息（失败不阻塞导入）
+        from app.tasks.ffmpeg import probe_media_info
+
+        try:
+            info = await probe_media_info(local_path)
+        except Exception:  # noqa: BLE001
+            info = None
+
+        wp = Wallpaper(
+            source="local",
+            url=None,
+            local_path=local_path,
+            duration=info.duration if info else None,
+            width=info.width if info else None,
+            height=info.height if info else None,
+            theme=theme,
+            status="ready",
+        )
+        session.add(wp)
+        await session.commit()
+        await session.refresh(wp)
+        created.append(_serialize(wp))
+
+    return {
+        "created": created,
+        "skipped": skipped,
+        "total": len(created),
+        "ok": True,
+    }
 
 
 @router.post("/backfill-meta")

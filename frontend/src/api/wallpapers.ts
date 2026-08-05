@@ -66,6 +66,28 @@ export const wallpapersApi = {
       .post<Wallpaper>('/wallpapers/import-local', data)
       .then((r) => r.data),
 
+  /** 多文件上传导入（拖拽用）。返回成功创建与被跳过的列表。 */
+  upload: (files: File[], theme?: string, onProgress?: (percent: number) => void) => {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
+    if (theme) form.append('theme', theme);
+    return api
+      .post<{
+        created: Wallpaper[];
+        skipped: { filename: string; reason: string }[];
+        total: number;
+        ok: boolean;
+      }>('/wallpapers/upload', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) => {
+          if (onProgress && e.total) {
+            onProgress(Math.round((e.loaded * 100) / e.total));
+          }
+        },
+      })
+      .then((r) => r.data);
+  },
+
   /** 回填缺失的像素信息（width/height/duration）给存量素材 */
   backfillMeta: (ids?: string[], limit = 500) =>
     api

@@ -10,12 +10,15 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
+  Upload,
   App,
 } from 'antd';
-import { EditOutlined } from '@ant-design/icons';
+import { EditOutlined, InboxOutlined } from '@ant-design/icons';
+import type { UploadFile } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { wallpapersApi } from '@/api/wallpapers';
 import { useJobsStore } from '@/stores/jobsStore';
@@ -47,8 +50,12 @@ export default function WallpapersPage() {
   const [searchPreviewLoading, setSearchPreviewLoading] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
+  const [importTab, setImportTab] = useState<'upload' | 'path'>('upload');
   const [importPath, setImportPath] = useState('');
   const [importTheme, setImportTheme] = useState('');
+  // 拖拽上传：fileList 受控
+  const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([]);
+  const [uploadTheme, setUploadTheme] = useState('');
 
   const [preview, setPreview] = useState<Wallpaper | null>(null);
 
@@ -142,6 +149,25 @@ export default function WallpapersPage() {
     onError: (e: Error) => message.error(e.message),
   });
 
+  const uploadMut = useMutation({
+    mutationFn: () => {
+      const files = uploadFiles
+        .map((f) => f.originFileObj as File | undefined)
+        .filter((f): f is File => !!f);
+      return wallpapersApi.upload(files, uploadTheme || undefined);
+    },
+    onSuccess: (res) => {
+      const skippedNote =
+        res.skipped.length > 0 ? `，跳过 ${res.skipped.length} 个（格式不支持或保存失败）` : '';
+      message.success(`成功导入 ${res.total} 个素材${skippedNote}`);
+      setImportOpen(false);
+      setUploadFiles([]);
+      setUploadTheme('');
+      qc.invalidateQueries({ queryKey: ['wallpapers'] });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const delMut = useMutation({
     mutationFn: (id: string) => wallpapersApi.remove(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['wallpapers'] }),
@@ -219,7 +245,7 @@ export default function WallpapersPage() {
         <Button type="primary" onClick={() => { setSearchOpen(true); setSearchStep('input'); }}>
           在线搜索素材
         </Button>
-        <Button onClick={() => setImportOpen(true)}>导入本地</Button>
+        <Button onClick={() => { setImportOpen(true); setImportTab('upload'); }}>导入本地</Button>
         <Popconfirm
           title={`确认删除选中的 ${selectedWallpaperIds.length} 个素材？`}
           onConfirm={() => batchDelMut.mutate(selectedWallpaperIds)}
@@ -483,37 +509,95 @@ export default function WallpapersPage() {
         )}
       </Modal>
 
-      {/* 本地导入 */}
+      {/* 本地导入：拖拽上传 / 路径导入 两个 Tab */}
       <Modal
         title="导入本地素材"
         open={importOpen}
         onCancel={() => setImportOpen(false)}
-        onOk={() => importMut.mutate()}
-        confirmLoading={importMut.isPending}
-        okText="导入"
-        width={520}
+        onOk={() => (importTab === 'upload' ? uploadMut.mutate() : importMut.mutate())}
+        confirmLoading={uploadMut.isPending || importMut.isPending}
+        okText={importTab === 'upload' ? '上传导入' : '导入'}
+        okButtonProps={{
+          disabled: importTab === 'upload' ? uploadFiles.length === 0 : !importPath.trim(),
+        }}
+        width={560}
+        destroyOnClose
       >
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>文件路径 *</Typography.Text>
-            <Input
-              placeholder="完整路径，如 D:/materials/bg.mp4 或 bg.jpg"
-              value={importPath}
-              onChange={(e) => setImportPath(e.target.value)}
-            />
-          </div>
-          <div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>主题（可空）</Typography.Text>
-            <Input
-              placeholder="如 nature / city"
-              value={importTheme}
-              onChange={(e) => setImportTheme(e.target.value)}
-            />
-          </div>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            ℹ️ 视频(mp4/mov/webm) 直接用作循环背景；图片(jpg/png) 自动生成 Ken Burns 缓慢缩放效果。
-          </Typography.Text>
-        </Space>
+        <Tabs
+          activeKey={importTab}
+          onChange={(k) => setImportTab(k as 'upload' | 'path')}
+          items={[
+            {
+              key: 'upload',
+              label: '拖拽上传（多文件）',
+              children: (
+                <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                  <Upload.Dragger
+                    multiple
+                    fileList={uploadFiles}
+                    beforeUpload={() => false /* 阻止自动上传，由确认按钮触发 */}
+                    onChange={({ fileList: fl }) => setUploadFiles(fl)}
+                    onRemove={(f) => {
+                      setUploadFiles((prev) => prev.filter((i) => i.uid !== f.uid));
+                    }}
+                    accept=".mp4,.mkv,.mov,.webm,.avi,.m4v,.flv,.jpg,.jpeg,.png,.webp,.bmp"
+                  >
+                    <p className="ant-upload-drag-icon">
+                      <InboxOutlined />
+                    </p>
+                    <p className="ant-upload-text">点击或拖拽文件到此区域上传</p>
+                    <p className="ant-upload-hint">
+                      支持多文件批量上传，视频 (mp4/mov/webm…) 与图片 (jpg/png…) 均可
+                    </p>
+                  </Upload.Dragger>
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      主题（可空，应用于本次上传的全部文件）
+                    </Typography.Text>
+                    <Input
+                      placeholder="如 nature / city"
+                      value={uploadTheme}
+                      onChange={(e) => setUploadTheme(e.target.value)}
+                    />
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    ℹ️ 文件将保存到 data/wallpapers 并自动探测分辨率/时长。视频直接用作循环背景；
+                    图片自动生成 Ken Burns 缓慢缩放效果。
+                  </Typography.Text>
+                </Space>
+              ),
+            },
+            {
+              key: 'path',
+              label: '路径导入',
+              children: (
+                <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      文件路径 *
+                    </Typography.Text>
+                    <Input
+                      placeholder="完整路径，如 D:/materials/bg.mp4 或 bg.jpg"
+                      value={importPath}
+                      onChange={(e) => setImportPath(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>主题（可空）</Typography.Text>
+                    <Input
+                      placeholder="如 nature / city"
+                      value={importTheme}
+                      onChange={(e) => setImportTheme(e.target.value)}
+                    />
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    ℹ️ 适用于服务端可直接访问的本地文件（会复制到 data/wallpapers）。
+                  </Typography.Text>
+                </Space>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       {/* 编辑素材元数据 */}
