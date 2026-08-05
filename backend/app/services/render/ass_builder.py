@@ -68,8 +68,8 @@ class SubtitleStyle:
     - 描边必须足够粗（>=4），颜色纯黑，形成强对比；
     - 再加一层黑色阴影，即便背景有复杂纹理也能辨认。
     """
-    fontname: str = "Microsoft YaHei"
-    fontsize: int = 56
+    fontname: str = "FlyFlowerSong"
+    fontsize: int = 64
     primary_color: str = "FFFBE6"      # 当前行（高亮）暖白/淡黄白，避免纯白糊底
     secondary_color: str = "FFFFFF"    # 未唱/即将唱
     outline_color: str = "000000"      # 纯黑描边（必须与字体强对比）

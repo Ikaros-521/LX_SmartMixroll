@@ -125,6 +125,23 @@ class Settings(BaseSettings):
         return p.resolve()
 
     @property
+    def fonts_dir(self) -> Path:
+        """自带字体目录（存放免费可商用字体）。
+
+        libass 的 subtitles 滤镜会通过 fontsdir 参数扫描此目录，
+        ASS 里写 fontname 即可命中，无需在目标机器安装系统字体——
+        便于跨平台/Docker 部署。
+        """
+        p = BACKEND_DIR / "data" / "fonts"
+        p.mkdir(parents=True, exist_ok=True)
+        return p.resolve()
+
+    # 默认字幕字体（飞花宋体 FlyFlowerSong，SIL OFL 1.1 免费可商用）。
+    # 同时给出 family name（ASS 用）与 ttf 文件名（drawtext 用 fontfile）。
+    DEFAULT_FONT_FAMILY: str = "FlyFlowerSong"
+    DEFAULT_FONT_FILE: str = "FlyFlowerSong.ttf"
+
+    @property
     def cors_origins(self) -> List[str]:
         return [self.FRONTEND_ORIGIN, "http://127.0.0.1:5173"]
 
