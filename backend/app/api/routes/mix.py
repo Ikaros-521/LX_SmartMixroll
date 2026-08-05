@@ -29,6 +29,11 @@ def _serialize(p: MixProject, include_items: bool = False) -> dict[str, Any]:
         "clip_count": p.clip_count,
         "status": p.status,
         "error": p.error,
+        "publish_title": p.publish_title,
+        "publish_description": p.publish_description,
+        "publish_tags": json.loads(p.publish_tags_json) if p.publish_tags_json else [],
+        "cover_landscape_path": p.cover_landscape_path,
+        "cover_portrait_path": p.cover_portrait_path,
         "created_at": p.created_at.isoformat() if p.created_at else None,
     }
     if include_items:

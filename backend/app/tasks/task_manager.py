@@ -244,7 +244,7 @@ task_manager = TaskManager()
 
 def register_default_tasks() -> None:
     """注册各业务任务处理器。在应用启动时调用。"""
-    from app.tasks import agent_tasks, crawl_tasks, mix_tasks, pipeline_tasks, render_tasks  # noqa: F401
+    from app.tasks import agent_tasks, crawl_tasks, mix_tasks, pipeline_tasks, publish_tasks, render_tasks  # noqa: F401
     # 导入 providers 触发各 provider 的自动注册（netease 等）
     import app.services.providers  # noqa: F401
 
@@ -253,4 +253,5 @@ def register_default_tasks() -> None:
     mix_tasks.register()
     pipeline_tasks.register()
     agent_tasks.register()
+    publish_tasks.register()
     logger.info("默认任务处理器已注册")

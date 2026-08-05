@@ -23,6 +23,8 @@ JOB_RENDER_CLIP = "render_clip"
 JOB_RENDER_MIX = "render_mix"
 JOB_PIPELINE = "pipeline"
 JOB_AGENT = "agent"
+JOB_GENERATE_PUBLISH_INFO = "generate_publish_info"
+JOB_GENERATE_COVER = "generate_cover"
 
 # 状态
 STATUS_PENDING = "pending"

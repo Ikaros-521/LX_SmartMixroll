@@ -116,6 +116,9 @@ export interface MixRule {
   custom_order?: string[] | null;
   max_count?: number | null;
   max_total_duration?: number | null;
+  transition?: 'none' | 'fade' | 'xfade';
+  transition_duration?: number;
+  ratio?: string | null;
 }
 
 export interface MixItem {
@@ -137,6 +140,12 @@ export interface MixProject {
   clip_count: number | null;
   status: 'draft' | 'queued' | 'rendering' | 'ready' | 'error';
   error: string | null;
+  // 发布信息（一键生成，可手动编辑）
+  publish_title?: string | null;
+  publish_description?: string | null;
+  publish_tags?: string[];
+  cover_landscape_path?: string | null;  // 横屏封面（B站）
+  cover_portrait_path?: string | null;   // 竖屏封面（抖音）
   created_at: string | null;
   items?: MixItem[];
 }

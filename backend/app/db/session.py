@@ -115,6 +115,12 @@ async def _ensure_columns(conn) -> None:
     # (表名, 列名, DDL 类型) —— 新增列在此追加
     additions = [
         ("agent_messages", "reasoning_content", "TEXT"),
+        # MixProject 发布信息字段
+        ("mix_projects", "publish_title", "VARCHAR(256)"),
+        ("mix_projects", "publish_description", "TEXT"),
+        ("mix_projects", "publish_tags_json", "TEXT"),
+        ("mix_projects", "cover_landscape_path", "VARCHAR(512)"),
+        ("mix_projects", "cover_portrait_path", "VARCHAR(512)"),
     ]
     for table, column, ddl in additions:
         # 查现有列
