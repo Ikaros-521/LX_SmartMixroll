@@ -2,9 +2,9 @@
 
 流程：
   1. 用 ffmpeg 截每个 clip 的第 1 秒一帧（避开纯黑淡入帧）→ 临时 jpg
-  2. 按片段数量选固定网格排版（横屏 / 竖屏各一套）
+  2. 按片段数量选固定网格排版（横屏 / 竖屏 / 4:3 各一套）
   3. Pillow 逐格 scale+crop 填满，再在每格居中画歌名（飞花宋体大字 + 描边阴影）
-  4. 同时产出横屏(1920×1080, B站)与竖屏(1080×1920, 抖音)两个版本
+  4. 同时产出横屏(1920×1080, B站)、竖屏(1080×1920, 抖音)、4:3(1440×1080, B站首页)三个版本
 
 网格排版表按「固定数量固定排版」约定，不在表内的数量向上取最近网格，
 多余的格子用深色背景 + 项目名填充。
@@ -30,6 +30,7 @@ logger = get_logger(__name__)
 COVER_SIZE = {
     "landscape": (1920, 1080),   # 横屏 16:9，适合 B站
     "portrait": (1080, 1920),    # 竖屏 9:16，适合 抖音
+    "ratio_4_3": (1440, 1080),   # 4:3 比例，适合 B站首页推荐
 }
 
 # 网格排版表：(行, 列)，按数量查；不在表内的向上取最近总数
@@ -42,6 +43,12 @@ GRID_LANDSCAPE: dict[int, tuple[int, int]] = {
 GRID_PORTRAIT: dict[int, tuple[int, int]] = {
     1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2), 6: (3, 2), 9: (3, 3),
     12: (4, 3), 16: (4, 4),
+}
+
+# 4:3 比例：宽高比较均衡，适中列数
+GRID_4_3: dict[int, tuple[int, int]] = {
+    1: (1, 1), 2: (1, 2), 3: (1, 3), 4: (2, 2), 6: (2, 3), 9: (3, 3),
+    12: (3, 4), 16: (4, 4),
 }
 
 # 取帧时间点（秒）。用 1 秒而非 0，避开纯黑淡入帧
@@ -57,6 +64,7 @@ class CoverResult:
     success: bool
     landscape_path: Optional[str] = None
     portrait_path: Optional[str] = None
+    ratio_4_3_path: Optional[str] = None
     error: Optional[str] = None
 
 
@@ -225,7 +233,14 @@ def _build_cover(
     out_path: Path,
 ) -> None:
     """用 Pillow 合成单张封面（同步实现，放 to_thread 里跑）。"""
-    table = GRID_LANDSCAPE if orientation == "landscape" else GRID_PORTRAIT
+    if orientation == "landscape":
+        table = GRID_LANDSCAPE
+    elif orientation == "portrait":
+        table = GRID_PORTRAIT
+    elif orientation == "ratio_4_3":
+        table = GRID_4_3
+    else:
+        table = GRID_LANDSCAPE  # 默认回退为横屏
     w, h = COVER_SIZE[orientation]
     n = len(shots)
     rows, cols = _pick_grid(n, table)
@@ -283,7 +298,7 @@ async def generate_covers(
     *,
     on_progress=None,
 ) -> CoverResult:
-    """为一个混排项目生成横屏 + 竖屏两版封面。
+    """为一个混排项目生成横屏 + 竖屏 + 4:3 三版封面。
 
     project: 用来取 name
     clips:   选中的 Clip 列表（需带 song 关系）
@@ -330,21 +345,26 @@ async def generate_covers(
     used_shots = [p for p, _ in pairs]
     used_titles = [t for _, t in pairs]
 
-    # 2. 合成两版封面（Pillow CPU 密集 → to_thread）
+    # 2. 合成三版封面（Pillow CPU 密集 → to_thread）
     uid = uuid.uuid4().hex[:6]
     name_base = _safe_name(project.name or "mix")[:20]
     landscape_path = cover_dir / f"{name_base}_cover_landscape_{uid}.jpg"
     portrait_path = cover_dir / f"{name_base}_cover_portrait_{uid}.jpg"
+    ratio_4_3_path = cover_dir / f"{name_base}_cover_4_3_{uid}.jpg"
 
     try:
         await asyncio.to_thread(
             _build_cover, used_shots, used_titles, "landscape", project.name or "", landscape_path,
         )
-        await _report(on_progress, 0.75, "横屏封面完成")
+        await _report(on_progress, 0.70, "横屏封面完成")
         await asyncio.to_thread(
             _build_cover, used_shots, used_titles, "portrait", project.name or "", portrait_path,
         )
-        await _report(on_progress, 0.95, "竖屏封面完成")
+        await _report(on_progress, 0.85, "竖屏封面完成")
+        await asyncio.to_thread(
+            _build_cover, used_shots, used_titles, "ratio_4_3", project.name or "", ratio_4_3_path,
+        )
+        await _report(on_progress, 0.95, "4:3封面完成")
     except Exception as e:  # noqa: BLE001
         logger.exception("生成封面失败")
         return CoverResult(False, error=f"{type(e).__name__}: {e}")
@@ -362,6 +382,7 @@ async def generate_covers(
         success=True,
         landscape_path=str(landscape_path),
         portrait_path=str(portrait_path),
+        ratio_4_3_path=str(ratio_4_3_path),
     )
 
 

@@ -121,6 +121,7 @@ async def _ensure_columns(conn) -> None:
         ("mix_projects", "publish_tags_json", "TEXT"),
         ("mix_projects", "cover_landscape_path", "VARCHAR(512)"),
         ("mix_projects", "cover_portrait_path", "VARCHAR(512)"),
+        ("mix_projects", "cover_ratio_4_3_path", "VARCHAR(512)"),
     ]
     for table, column, ddl in additions:
         # 查现有列

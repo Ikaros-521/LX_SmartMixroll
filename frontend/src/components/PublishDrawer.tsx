@@ -135,6 +135,7 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
   const coverBusy = !!coverJobId && coverJob?.status !== 'success' && coverJob?.status !== 'failed';
   const landscapeUrl = mediaUrl(project?.cover_landscape_path);
   const portraitUrl = mediaUrl(project?.cover_portrait_path);
+  const ratio43Url = mediaUrl(project?.cover_ratio_4_3_path);
 
   return (
     <Drawer
@@ -199,7 +200,7 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
           {/* 封面区 */}
           <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Typography.Text strong>🎨 封面图</Typography.Text>
-            <Tooltip title="截取每个片段画面，拼成 9宫格/4宫格，每格居中打歌名">
+            <Tooltip title="截取每个片段画面，拼成 9宫格/4宫格，每格居中打歌名（生成横屏、竖屏、4:3三版）">
               <Button
                 size="small"
                 type="primary"
@@ -217,7 +218,7 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
               format={() => coverJob.message ?? `${Math.round((coverJob.progress ?? 0) * 100)}%`} />
           )}
 
-          {!landscapeUrl && !portraitUrl ? (
+          {!landscapeUrl && !portraitUrl && !ratio43Url ? (
             <Empty description="尚未生成封面" image={Empty.PRESENTED_IMAGE_SIMPLE} />
           ) : (
             <Space direction="vertical" size={12} style={{ width: '100%' }}>
@@ -232,6 +233,12 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
                   label="竖屏封面 · 1080×1920（适合 抖音）"
                   src={portraitUrl}
                   portrait
+                />
+              )}
+              {ratio43Url && (
+                <CoverBlock
+                  label="4:3封面 · 1440×1080（适合 B站首页推荐）"
+                  src={ratio43Url}
                 />
               )}
             </Space>
