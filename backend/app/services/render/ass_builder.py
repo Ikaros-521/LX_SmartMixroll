@@ -130,7 +130,7 @@ Style: Active,{style.fontname},{style.fontsize},{primary},{secondary},{outline_c
 Style: Inactive,{style.fontname},{style.fontsize},{secondary},{secondary},{outline_c},{back_c},{style.bold},0,0,0,100,100,0,0,1,{style.outline},{style.shadow},{style.alignment},{style.margin_l},{style.margin_r},{style.margin_v},1
 
 [Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, Effect, Text
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
     events: list[str] = []
