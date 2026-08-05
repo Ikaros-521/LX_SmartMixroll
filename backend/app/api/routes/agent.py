@@ -161,11 +161,20 @@ async def get_session(
     # 检查 orchestrator 状态
     orch = get_orchestrator(sid)
     actual_status = s.status
+
     if orch:
         if orch.is_waiting_card:
             actual_status = "waiting_card"
         elif orch.is_running:
             actual_status = "running"
+    else:
+        # 无活跃 orchestrator 但 DB 仍是 running/waiting_card → 僵尸态
+        # （后端重启后内存 registry 丢失，或会话中途异常退出）。
+        # 校正为已取消，避免前端误判为「进行中」而一直转圈/连不上流。
+        if s.status in ("running", "waiting_card"):
+            actual_status = "cancelled"
+            s.status = "cancelled"
+            await session.commit()
 
     result = _serialize_session(s)
     result["status"] = actual_status
@@ -183,10 +192,18 @@ async def delete_session(
     if not s:
         raise HTTPException(404, "会话不存在")
 
-    # 取消活跃的 orchestrator
+    # 取消活跃的 orchestrator（容错：即使取消失败/超时也要把残留数据删掉）
     orch = get_orchestrator(sid)
     if orch:
-        await orch.cancel()
+        try:
+            await asyncio.wait_for(orch.cancel(), timeout=8.0)
+        except asyncio.TimeoutError:
+            logger.warning("删除会话 %s：orchestrator 取消超时，强制移除", sid)
+        except Exception as e:
+            logger.warning("删除会话 %s：orchestrator 取消异常 %s，继续删除", sid, e)
+        finally:
+            # 兜底：确保从内存 registry 移除，不留僵尸引用
+            remove_orchestrator(sid)
 
     await session.delete(s)
     await session.commit()
@@ -324,7 +341,7 @@ async def cancel_session(
 # ═══════════════════════════════════════════
 
 @router.get("/sessions/{sid}/stream")
-async def stream_session(sid: str):
+async def stream_session(sid: str, session: AsyncSession = Depends(DbSession)):
     """SSE 端点：流式推送 Agent 对话事件。
 
     事件类型:
@@ -340,9 +357,23 @@ async def stream_session(sid: str):
       cancelled      — 被取消
       status         — 状态变更 {"status":"..."}
     """
+    # 会话必须存在
+    s = await session.get(AgentSession, sid)
+    if not s:
+        raise HTTPException(404, "会话不存在")
+
     orch = get_orchestrator(sid)
     if not orch:
-        raise HTTPException(404, "会话没有活跃的 orchestrator。请先发送消息。")
+        # orchestrator 不在内存（后端重启 / 会话中途结束）：
+        # 自动重建并加载历史，让旧会话能续上，而不是直接 404 中断。
+        try:
+            orch = ConversationOrchestrator(sid)
+            await orch.start()  # start() 内会从 DB 加载历史 + 注册到 registry
+        except Exception as e:
+            logger.warning("重建 orchestrator 失败 sid=%s: %s", sid, e)
+            raise HTTPException(
+                500, f"会话无法恢复：{e}。请发送新消息触发重连。"
+            )
 
     async def event_gen():
         # 连接建立心跳

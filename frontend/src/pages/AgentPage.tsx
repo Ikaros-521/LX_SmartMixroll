@@ -9,51 +9,41 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { agentApi } from '@/api/agent';
-import { useAgentStream, type EventHandler } from '@/hooks/useAgentStream';
+import { useAgentStream } from '@/hooks/useAgentStream';
+import { useAgentStreamStore, type DisplayMessage } from '@/stores/agentStreamStore';
 import {
   SongSelectionCard, ProgramConfirmCard, MetadataReviewCard, SimpleConfirmCard,
 } from '@/components/AgentCards';
 import type {
-  AgentSession, AgentEvent, AgentMessage,
+  AgentSession, AgentMessage,
   SongSelectionCardData, ProgramConfirmCardData,
   MetadataReviewCardData, SimpleConfirmCardData,
 } from '@/types';
 
 const { Sider, Content } = Layout;
 
-// ── 显示消息（统一前端展示）──
-interface DisplayMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'tool' | 'system' | 'card';
-  content?: string;
-  // tool
-  toolName?: string;
-  toolSummary?: string;
-  toolSuccess?: boolean;
-  // card
-  cardId?: string;
-  cardType?: string;
-  cardData?: Record<string, unknown>;
-  cardResponded?: boolean;
-  // streaming text
-  isStreaming?: boolean;
-  // error
-  isError?: boolean;
-}
-
 // ── 主组件 ──
 
 export default function AgentPage() {
   const qc = useQueryClient();
   const { message: msgApi } = App.useApp();
-  const [currentId, setCurrentId] = useState<string | null>(null);
-  const [msgs, setMsgs] = useState<DisplayMessage[]>([]);
   const [inputText, setInputText] = useState('');
-  const [isRunning, setIsRunning] = useState(false);
-  const [isWaitingCard, setIsWaitingCard] = useState(false);
-  const [currentCardId, setCurrentCardId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<any>(null);
+
+  // ── 跨页面状态（来自全局 store，切页不丢）──
+  const currentId = useAgentStreamStore((s) => s.currentSessionId);
+  const msgs = useAgentStreamStore((s) => s.messages);
+  const isRunning = useAgentStreamStore((s) => s.isRunning);
+  const isWaitingCard = useAgentStreamStore((s) => s.isWaitingCard);
+  const currentCardId = useAgentStreamStore((s) => s.currentCardId);
+  const setCurrentSession = useAgentStreamStore((s) => s.setCurrentSession);
+  const setMessages = useAgentStreamStore((s) => s.setMessages);
+  const appendMessage = useAgentStreamStore((s) => s.appendMessage);
+  const setRunning = useAgentStreamStore((s) => s.setRunning);
+  const setWaitingCard = useAgentStreamStore((s) => s.setWaitingCard);
+  const markCardResponded = useAgentStreamStore((s) => s.markCardResponded);
+  const resetRuntime = useAgentStreamStore((s) => s.resetRuntime);
 
   // ── 查询：会话列表 ──
   const { data: sessionsData } = useQuery({
@@ -63,129 +53,14 @@ export default function AgentPage() {
   });
   const sessions = sessionsData?.items ?? [];
 
-  // ── SSE 事件处理 ──
-  const handleEvent: EventHandler = useCallback((event: AgentEvent) => {
-    const now = Date.now().toString();
-    switch (event.type) {
-      case 'thinking_start':
-        setMsgs((prev) => {
-          // 如果最后一条是 streaming，追加；否则新建
-          const last = prev[prev.length - 1];
-          if (last && last.isStreaming) return prev;
-          return [...prev, {
-            id: `think-${now}`, role: 'assistant', content: '', isStreaming: true,
-          }];
-        });
-        break;
-
-      case 'thinking':
-        setMsgs((prev) => {
-          const idx = prev.length - 1;
-          if (idx < 0 || !prev[idx].isStreaming) return prev;
-          const updated = [...prev];
-          updated[idx] = { ...updated[idx], content: (updated[idx].content || '') + (event.text || '') };
-          return updated;
-        });
-        break;
-
-      case 'thinking_done':
-        setMsgs((prev) => {
-          const idx = prev.length - 1;
-          if (idx < 0 || !prev[idx].isStreaming) return prev;
-          const updated = [...prev];
-          updated[idx] = { ...updated[idx], isStreaming: false };
-          return updated;
-        });
-        break;
-
-      case 'message':
-        setMsgs((prev) => [...prev, {
-          id: `msg-${now}`, role: 'assistant', content: event.text || '',
-        }]);
-        break;
-
-      case 'tool_start':
-        setMsgs((prev) => [...prev, {
-          id: `tool-${now}`,
-          role: 'tool',
-          toolName: event.tool,
-          toolSummary: event.summary,
-          toolSuccess: undefined,
-        }]);
-        break;
-
-      case 'tool_end':
-        setMsgs((prev) => {
-          // 找最后一个匹配的 tool 消息更新状态
-          const updated = [...prev];
-          for (let i = updated.length - 1; i >= 0; i--) {
-            if (updated[i].role === 'tool' && updated[i].toolName === event.tool && updated[i].toolSuccess === undefined) {
-              updated[i] = { ...updated[i], toolSuccess: event.success };
-              break;
-            }
-          }
-          return updated;
-        });
-        break;
-
-      case 'card':
-        setMsgs((prev) => [...prev, {
-          id: `card-${event.card_id || now}`,
-          role: 'card',
-          cardId: event.card_id,
-          cardType: event.card_type,
-          cardData: event.data,
-        }]);
-        setCurrentCardId(event.card_id || null);
-        setIsWaitingCard(true);
-        break;
-
-      case 'status':
-        if (event.status === 'waiting_card') {
-          setIsWaitingCard(true);
-        }
-        break;
-
-      case 'done':
-        setIsRunning(false);
-        setIsWaitingCard(false);
-        if (event.program) {
-          setMsgs((prev) => [...prev, {
-            id: `done-${now}`,
-            role: 'system',
-            content: `✅ 节目单完成：${event.program!.title}`,
-          }]);
-        }
-        break;
-
-      case 'error':
-        setIsRunning(false);
-        setIsWaitingCard(false);
-        setMsgs((prev) => [...prev, {
-          id: `err-${now}`, role: 'system', content: `❌ ${event.error || '未知错误'}`, isError: true,
-        }]);
-        break;
-
-      case 'cancelled':
-        setIsRunning(false);
-        setIsWaitingCard(false);
-        setMsgs((prev) => [...prev, {
-          id: `cancel-${now}`, role: 'system', content: '⏹ 已取消',
-        }]);
-        break;
-    }
-  }, []);
-
-  const { connect, disconnect } = useAgentStream(handleEvent);
+  // ── 全局 SSE（在 App.tsx 挂载，这里只取 connect/disconnect）──
+  const { connect, disconnect } = useAgentStream();
 
   // ── 选择会话 ──
   const selectSession = useCallback(async (sid: string) => {
     if (currentId === sid) return;
-    setCurrentId(sid);
-    setMsgs([]);
-    setIsRunning(false);
-    setIsWaitingCard(false);
-    setCurrentCardId(null);
+    setCurrentSession(sid);
+    resetRuntime();
 
     // 加载历史消息
     try {
@@ -211,24 +86,23 @@ export default function AgentPage() {
           content: m.content || '',
         };
       });
-      setMsgs(history);
+      setMessages(history);
     } catch {
       // ignore
     }
 
-    // 检查会话状态
+    // 检查会话状态：仅活跃会话才连 SSE
     try {
       const s = await agentApi.get(sid);
       if (s.is_active) {
-        setIsRunning(true);
-        setIsWaitingCard(s.is_waiting_card || false);
-        setCurrentCardId(s.current_card_id || null);
+        setRunning(true);
+        setWaitingCard(s.is_waiting_card || false, s.current_card_id || null);
         connect(sid);
       }
     } catch {
       // ignore
     }
-  }, [currentId, connect]);
+  }, [currentId, connect, setCurrentSession, resetRuntime, setMessages, setRunning, setWaitingCard]);
 
   // ── 发送消息 ──
   const sendMut = useMutation({
@@ -236,9 +110,8 @@ export default function AgentPage() {
       if (!inputText.trim() || !currentId) return;
       const content = inputText.trim();
       setInputText('');
-      // 添加用户消息
-      setMsgs((prev) => [...prev, { id: Date.now().toString(), role: 'user', content }]);
-      setIsRunning(true);
+      appendMessage({ id: Date.now().toString(), role: 'user', content });
+      setRunning(true);
       await agentApi.sendMessage(currentId, content);
       // 连接 SSE
       connect(currentId);
@@ -263,10 +136,8 @@ export default function AgentPage() {
   // ── 卡片响应 ──
   const handleCardResponse = (cardId: string, response: Record<string, unknown>) => {
     if (!currentId) return;
-    setIsWaitingCard(false);
-    setCurrentCardId(null);
-    // 标记卡片已响应
-    setMsgs((prev) => prev.map((m) => (m.cardId === cardId ? { ...m, cardResponded: true } : m)));
+    setWaitingCard(false, null);
+    markCardResponded(cardId);
     agentApi.respondCard(currentId, cardId, response as any).catch((e) => msgApi.error(e.message));
   };
 
@@ -275,8 +146,8 @@ export default function AgentPage() {
     if (!currentId) return;
     await agentApi.cancel(currentId);
     disconnect();
-    setIsRunning(false);
-    setIsWaitingCard(false);
+    setRunning(false);
+    setWaitingCard(false, null);
     qc.invalidateQueries({ queryKey: ['agent-sessions'] });
   };
 
@@ -285,12 +156,13 @@ export default function AgentPage() {
     mutationFn: (id: string) => agentApi.remove(id),
     onSuccess: () => {
       if (currentId === (delMut.variables as string)) {
-        setCurrentId(null);
-        setMsgs([]);
+        setCurrentSession(null);
+        resetRuntime();
         disconnect();
       }
       qc.invalidateQueries({ queryKey: ['agent-sessions'] });
     },
+    onError: (e: Error) => msgApi.error(`删除失败：${e.message}`),
   });
 
   // ── 自动滚动 ──

@@ -1,7 +1,7 @@
 """歌词解析与 ASS 生成测试。"""
 import pytest
 
-from app.services.render.lyrics import parse_lrc
+from app.services.render.lyrics import parse_lrc, clean_edge_punct
 from app.services.render.ass_builder import SubtitleStyle, build_ass, _fmt_ass_time
 
 
@@ -107,3 +107,53 @@ def test_build_ass_empty_lyrics(tmp_path):
     content = open(out, encoding="utf-8").read()
     assert "[Script Info]" in content
     assert "Dialogue:" not in content
+
+
+def test_clean_edge_punct_strips_leading_and_trailing():
+    """clean_edge_punct 去首尾标点，保留句中标点。"""
+    # 行首逗号（用户报告的最常见情况）
+    assert clean_edge_punct("，然后我开始唱") == "然后我开始唱"
+    # 行尾逗号（如 data/audio/无人之岛（深情版）.lrc 的「去无人岛旅行，」）
+    assert clean_edge_punct("去无人岛旅行，") == "去无人岛旅行"
+    # 句首句尾混合
+    assert clean_edge_punct("。句首句尾都有标点。") == "句首句尾都有标点"
+    # 半角逗号
+    assert clean_edge_punct(",then I sing") == "then I sing"
+    # 全角空格前导
+    assert clean_edge_punct("\u3000\u3000前导全角空格") == "前导全角空格"
+    # 清洗后露出新的首尾标点（收敛循环）
+    assert clean_edge_punct("，。“收敛”。，") == "收敛"
+    # 句中标点必须保留
+    assert clean_edge_punct("第一句，第二句，第三句") == "第一句，第二句，第三句"
+    # 纯标点 → 空
+    assert clean_edge_punct("，，，") == ""
+    # 空字符串安全
+    assert clean_edge_punct("") == ""
+
+
+def test_build_ass_cleans_edge_punct(tmp_path):
+    """build_ass 烧录前兜底清洗：即使传入带首尾标点的 text，ASS 里也不应有。"""
+    from app.services.render.lyrics import LyricLine, ParsedLyrics
+
+    lyrics = ParsedLyrics(lines=[
+        LyricLine(start=1.0, text="去无人岛旅行，"),      # 行尾逗号
+        LyricLine(start=2.0, text="，我不会怪你的"),        # 行首逗号
+        LyricLine(start=3.0, text="天空一望无际 是海洋的倒影，"),
+    ])
+    out = build_ass(
+        lyrics, duration=10.0, style=SubtitleStyle(),
+        out_path=tmp_path / "punct.ass",
+    )
+    content = open(out, encoding="utf-8").read()
+    # 清洗后的干净文本应出现在 ASS 里
+    assert "去无人岛旅行" in content
+    assert "我不会怪你的" in content
+    assert "天空一望无际 是海洋的倒影" in content
+    # 行首/行尾的逗号不应出现在 Dialogue 文本里（句中逗号不受影响）
+    # 检查 Dialogue 行文本段不含「旅行，」「，我不会」这类边界逗号
+    for line in content.splitlines():
+        if line.startswith("Dialogue:"):
+            # Dialogue 文本是最后一个逗号分隔字段之后的部分
+            text_part = line.split(",,", 1)[-1]
+            assert not text_part.startswith("，") and not text_part.startswith(",")
+            assert not text_part.endswith("，") and not text_part.endswith(",")
