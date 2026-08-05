@@ -21,6 +21,7 @@ from typing import Optional
 from app.core.config import media_subdir, settings
 from app.core.logging import get_logger
 from app.services.mix.mixer import T_NONE, T_FADE, T_XFADE, SelectedClip
+from app.services.render.ffmpeg_args import audio_encode_args, video_encode_args
 from app.tasks.ffmpeg import probe_duration, run_ffmpeg
 
 logger = get_logger(__name__)
@@ -119,7 +120,6 @@ async def _concat_simple(
     )
 
     await _progress(on_progress, 0.45, "拼接中")
-    from app.services.render.ffmpeg_args import video_encode_args, audio_encode_args
     args = [
         "-f", "concat", "-safe", "0", "-i", str(list_file),
         *video_encode_args(),

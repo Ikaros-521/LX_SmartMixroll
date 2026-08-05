@@ -358,14 +358,27 @@ class ConversationOrchestrator:
                 await self._persist_message(asst_msg)
 
                 for tc in tool_calls:
-                    if self._cancelled:
-                        break
                     fn = tc["function"]
                     tool_name = fn["name"]
                     try:
                         args = json.loads(fn["arguments"]) if fn["arguments"] else {}
                     except json.JSONDecodeError:
                         args = {}
+
+                    # 取消：为还没执行的工具补合成 tool 响应，避免历史里留下
+                    # 「assistant 带 N 个 tool_calls，但 tool 响应不足 N 条」的
+                    # 残缺记录——否则下次重放历史时 LLM 会 400。
+                    if self._cancelled:
+                        cancel_msg = {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(
+                                {"error": "已取消，未执行"}, ensure_ascii=False
+                            ),
+                        }
+                        self._messages.append(cancel_msg)
+                        await self._persist_message(cancel_msg)
+                        continue
 
                     await self._emit({
                         "type": "tool_start",
@@ -439,6 +452,19 @@ class ConversationOrchestrator:
             for m in rows:
                 self._messages.append(_db_row_to_message(m))
                 self._next_seq = max(self._next_seq, m.seq + 1)
+            # 加载后清洗：修复 tool_calls / tool 响应的配对。
+            # 会话中断/崩溃/取消可能留下违反 OpenAI 协议的历史（assistant 带
+            # tool_calls 但缺对应 tool 响应），直接发给 LLM 会被拒并返回 400：
+            #   "An assistant message with 'tool_calls' must be followed by tool
+            #    messages responding to each 'tool_call_id'."
+            before = len(self._messages)
+            self._messages = _sanitize_messages_for_llm(self._messages)
+            repaired = len(self._messages) - before
+            if repaired:
+                logger.info(
+                    "[orchestrator %s] 历史清洗：补 %d 条缺失的 tool 响应",
+                    self.session_id, repaired,
+                )
         except Exception as e:
             logger.warning(
                 "[orchestrator %s] 加载历史消息失败（将从空会话开始）: %s",
@@ -525,6 +551,79 @@ def _db_row_to_message(m) -> dict[str, Any]:
         msg["reasoning_content"] = m.reasoning_content
 
     return msg
+
+
+def _sanitize_messages_for_llm(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """修复 tool_calls / tool 响应配对，确保历史不违反 OpenAI 协议。
+
+    OpenAI 硬性约束：每条带 tool_calls 的 assistant 消息之后，必须紧跟对其中
+    **每一个** tool_call_id 的 tool 响应；否则下一轮请求会被拒并 400：
+        "An assistant message with 'tool_calls' must be followed by tool
+         messages responding to each 'tool_call_id'."
+
+    会话被取消/崩溃时（assistant 已入库、tool 响应逐条入库的中途被打断），
+    或历史消息持久化失败，都可能留下残缺历史。这里在喂给 LLM 前做兜底清洗：
+
+      1. 收集每条 assistant 的 tool_call_id 期望集合；
+      2. 沿历史向后消费连续的 tool 响应去匹配；
+      3. 缺失的补一条合成的 tool 响应（{"error":"无响应记录"}）；
+      4. 顺带丢弃悬空的 tool 响应（没有匹配 tool_call_id 的）。
+    """
+    result: list[dict[str, Any]] = []
+    pending_ids: list[str] = []  # 当前 assistant 还没被响应的 tool_call_id
+
+    for msg in messages:
+        role = msg.get("role")
+
+        if role == "assistant" and msg.get("tool_calls"):
+            # 先把上一轮没收尾的 tool_calls 补齐
+            result = _flush_pending(result, pending_ids)
+            pending_ids = []
+
+            result.append(msg)
+            pending_ids = [
+                tc.get("id") or ""
+                for tc in msg["tool_calls"]
+                if tc.get("id")
+            ]
+            continue
+
+        if role == "tool":
+            tc_id = msg.get("tool_call_id") or ""
+            if tc_id in pending_ids:
+                result.append(msg)
+                pending_ids = [x for x in pending_ids if x != tc_id]
+            else:
+                # 悬空的 tool 响应（找不到对应的 tool_call_id），丢弃
+                logger.debug("清洗：丢弃悬空 tool 响应 tool_call_id=%s", tc_id)
+            continue
+
+        # 其他角色（system / user / 纯文本 assistant）：先收尾当前 pending
+        result = _flush_pending(result, pending_ids)
+        pending_ids = []
+        result.append(msg)
+
+    # 末尾若还有未响应的，也补齐
+    result = _flush_pending(result, pending_ids)
+    return result
+
+
+def _flush_pending(
+    messages: list[dict[str, Any]], pending_ids: list[str]
+) -> list[dict[str, Any]]:
+    """为尚未响应的 tool_call_id 补一条合成 tool 响应。"""
+    for tc_id in pending_ids:
+        messages.append({
+            "role": "tool",
+            "tool_call_id": tc_id,
+            "content": json.dumps(
+                {"error": "无响应记录（历史可能因中断而残缺）"},
+                ensure_ascii=False,
+            ),
+        })
+    return messages
 
 
 def _make_assistant_msg(
