@@ -17,10 +17,11 @@ import {
   Upload,
   App,
 } from 'antd';
-import { EditOutlined, InboxOutlined } from '@ant-design/icons';
+import { EditOutlined, InboxOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { wallpapersApi } from '@/api/wallpapers';
+import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { Wallpaper, MaterialMeta } from '@/types';
 
@@ -173,6 +174,12 @@ export default function WallpapersPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['wallpapers'] }),
   });
 
+  const openPathMut = useMutation({
+    mutationFn: ({ path, select }: { path: string; select?: boolean }) =>
+      systemApi.openPath({ path, select_in_folder: select }),
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const openEdit = (w: Wallpaper) => {
     setEditingId(w.id);
     editForm.setFieldsValue({
@@ -317,7 +324,7 @@ export default function WallpapersPage() {
           },
           { title: '状态', dataIndex: 'status', width: 90, render: statusTag },
           {
-            title: '操作', width: 160, render: (_, r) => (
+            title: '操作', width: 200, render: (_, r) => (
               <Space size="small">
                 <Button
                   type="link" size="small"
@@ -326,6 +333,14 @@ export default function WallpapersPage() {
                 >
                   预览
                 </Button>
+                <Tooltip title="在资源管理器中打开素材文件">
+                  <Button
+                    type="link" size="small"
+                    icon={<FolderOpenOutlined />}
+                    disabled={r.status !== 'ready' || !r.local_path}
+                    onClick={() => openPathMut.mutate({ path: r.local_path!, select: true })}
+                  />
+                </Tooltip>
                 <Tooltip title="编辑标签/分辨率">
                   <Button
                     type="link" size="small"
@@ -650,6 +665,19 @@ export default function WallpapersPage() {
         open={!!preview}
         onClose={() => setPreview(null)}
         width={720}
+        extra={
+          preview?.local_path ? (
+            <Tooltip title="在资源管理器中选中文件">
+              <Button
+                icon={<FolderOpenOutlined />}
+                onClick={() => openPathMut.mutate({ path: preview.local_path!, select: true })}
+                loading={openPathMut.isPending}
+              >
+                打开文件夹
+              </Button>
+            </Tooltip>
+          ) : undefined
+        }
       >
         {preview?.local_path && isVideo(preview) && (
           <video

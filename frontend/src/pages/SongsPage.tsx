@@ -9,6 +9,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   App,
   Slider,
@@ -17,10 +18,12 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined,
   SoundOutlined,
+  FolderOpenOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
+import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { Song, SongMeta } from '@/types';
 
@@ -235,6 +238,12 @@ export default function SongsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['songs'] }),
   });
 
+  const openPathMut = useMutation({
+    mutationFn: ({ path, select }: { path: string; select?: boolean }) =>
+      systemApi.openPath({ path, select_in_folder: select }),
+    onError: (e: Error) => message.error(e.message),
+  });
+
   const batchDelMut = useMutation({
     mutationFn: (ids: string[]) => songsApi.removeBatch(ids),
     onSuccess: (res) => {
@@ -426,13 +435,23 @@ export default function SongsPage() {
           },
           { title: '状态', dataIndex: 'status', width: 90, render: statusTag },
           {
-            title: '操作', width: 100, render: (_, r) => (
-              <Popconfirm
-                title="删除该歌曲？"
-                onConfirm={() => delMut.mutate(r.id)}
-              >
-                <Button type="link" danger size="small">删除</Button>
-              </Popconfirm>
+            title: '操作', width: 160, render: (_, r) => (
+              <Space size="small">
+                <Tooltip title="在资源管理器中打开音频文件">
+                  <Button
+                    type="link" size="small"
+                    icon={<FolderOpenOutlined />}
+                    disabled={r.status !== 'ready' || !r.audio_path}
+                    onClick={() => openPathMut.mutate({ path: r.audio_path!, select: true })}
+                  />
+                </Tooltip>
+                <Popconfirm
+                  title="删除该歌曲？"
+                  onConfirm={() => delMut.mutate(r.id)}
+                >
+                  <Button type="link" danger size="small">删除</Button>
+                </Popconfirm>
+              </Space>
             ),
           },
         ]}
