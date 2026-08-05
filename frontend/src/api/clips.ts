@@ -17,6 +17,9 @@ export const clipsApi = {
 
   remove: (id: string) => api.delete(`/clips/${id}`).then((r) => r.data),
 
+  removeBatch: (ids: string[]) =>
+    api.post<{ message: string }>('/clips/batch-delete', { ids }).then((r) => r.data),
+
   render: (data: {
     song_id: string;
     wallpaper_id?: string;

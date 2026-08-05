@@ -243,3 +243,15 @@ async def delete_clip(clip_id: str, session: AsyncSession = Depends(DbSession)) 
     await session.delete(c)
     await session.commit()
     return Ok(message="已删除")
+
+
+@router.post("/batch-delete", response_model=Ok)
+async def batch_delete_clips(body: dict, session: AsyncSession = Depends(DbSession)) -> Ok:
+    """批量删除片段。"""
+    ids: list[str] = body.get("ids", [])
+    if not ids:
+        raise HTTPException(400, "请提供要删除的片段 ID 列表")
+    result = await session.execute(sa.delete(Clip).where(Clip.id.in_(ids)))
+    await session.commit()
+    count = result.rowcount
+    return Ok(message=f"已删除 {count} 个片段")

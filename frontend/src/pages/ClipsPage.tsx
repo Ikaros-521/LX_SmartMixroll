@@ -34,6 +34,7 @@ export default function ClipsPage() {
   const [renderOpen, setRenderOpen] = useState(false);
   const [form] = Form.useForm();
   const [previewClip, setPreviewClip] = useState<Clip | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
@@ -74,6 +75,16 @@ export default function ClipsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['clips'] }),
   });
 
+  const batchDelMut = useMutation({
+    mutationFn: (ids: string[]) => clipsApi.removeBatch(ids),
+    onSuccess: (res) => {
+      message.success(res.message);
+      setSelectedIds([]);
+      qc.invalidateQueries({ queryKey: ['clips'] });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
   // 任务进度映射到 clip 状态（SSE 推送）
   const clipStatus = (c: Clip) => {
     // 同歌曲的 running render 任务表示该 clip 在合成
@@ -106,6 +117,21 @@ export default function ClipsPage() {
           onChange={(v) => { setRatio(v); setPage(1); }}
         />
         <Button type="primary" onClick={() => setRenderOpen(true)}>合成单首</Button>
+        <Popconfirm
+          title={`确认删除选中的 ${selectedIds.length} 个片段？`}
+          onConfirm={() => batchDelMut.mutate(selectedIds)}
+          okText="确认删除"
+          cancelText="取消"
+          disabled={selectedIds.length === 0}
+        >
+          <Button
+            danger
+            disabled={selectedIds.length === 0}
+            loading={batchDelMut.isPending}
+          >
+            批量删除{selectedIds.length > 0 && ` (${selectedIds.length})`}
+          </Button>
+        </Popconfirm>
         <Typography.Text type="secondary">
           合成流程：选歌曲 → 选宽高比/模式 → 提交 → 后台 FFmpeg 合成（含歌词字幕、标题、进度条）
         </Typography.Text>
@@ -115,6 +141,10 @@ export default function ClipsPage() {
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items}
+        rowSelection={{
+          selectedRowKeys: selectedIds,
+          onChange: (keys) => setSelectedIds(keys as string[]),
+        }}
         pagination={{
           current: page, pageSize: 20, total: data?.total ?? 0,
           onChange: setPage, showTotal: (t) => `共 ${t} 条`,
