@@ -28,7 +28,13 @@ export const clipsApi = {
     mode: 'full' | 'high_chorus';
   }) =>
     api
-      .post<{ job_id: string; clip_id: string; ok: boolean }>('/clips/render', data)
+      .post<{
+        job_id: string | null;
+        clip_id: string;
+        ok: boolean;
+        action?: 'created_new' | 'replaced' | 'reused_ready' | 'reused_busy';
+        message?: string;
+      }>('/clips/render', data)
       .then((r) => r.data),
 
   renderBatch: (data: {

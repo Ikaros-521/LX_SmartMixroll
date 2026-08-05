@@ -1,7 +1,6 @@
 """Clip 路由：单首成品列表/详情/触发合成/删除。"""
 from __future__ import annotations
 
-import json
 from typing import Any, Optional
 
 import sqlalchemy as sa
@@ -14,6 +13,14 @@ from app.api.deps import get_default_template
 from app.models import Clip, Song, Wallpaper
 from app.models.job import JOB_RENDER_CLIP
 from app.schemas import Ok, RenderClipRequest
+from app.services.clip_lifecycle import (
+    ACTION_CREATED_NEW,
+    ACTION_REPLACED,
+    ACTION_REUSE_BUSY,
+    ACTION_REUSE_READY,
+    delete_clip_files,
+    prepare_clip_slot,
+)
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/clips", tags=["clips"])
@@ -84,7 +91,11 @@ async def get_clip(clip_id: str, session: AsyncSession = Depends(DbSession)) -> 
 async def trigger_render(
     body: RenderClipRequest, session: AsyncSession = Depends(DbSession)
 ) -> dict:
-    """触发单首合成任务。"""
+    """触发单首合成任务。
+
+    同曲子+同尺寸+同模式全局唯一：用户主动发起视为重新合成，
+    会删除旧视频（含物理文件）再建新任务。返回中带 action 字段说明动作。
+    """
     song = await session.get(Song, body.song_id)
     if not song:
         raise HTTPException(404, "歌曲不存在")
@@ -98,16 +109,26 @@ async def trigger_render(
     if not template_id:
         raise HTTPException(400, "未指定模板且无默认模板")
 
-    # 预创建 Clip 记录
-    clip = Clip(
+    # 保证 (song, ratio, mode) 唯一：用户主动合成 → 强制重做（删旧建新）
+    clip, action = await prepare_clip_slot(
+        session,
         song_id=body.song_id,
-        wallpaper_id=body.wallpaper_id,
-        template_id=template_id,
         ratio=body.ratio,
         mode=body.mode,
-        status="pending",
+        template_id=template_id,
+        wallpaper_id=body.wallpaper_id,
+        reuse_ready=False,
     )
-    session.add(clip)
+
+    if action == ACTION_REUSE_BUSY:
+        # 该规格已有进行中任务，无需再提交，前端可轮询现有任务进度
+        return {
+            "job_id": None, "clip_id": clip.id, "ok": True,
+            "action": action, "message": "该规格已有进行中的合成任务",
+        }
+
+    # 关键：先提交当前事务，再 submit（后者会开新会话写 jobs 表）。
+    # 若不 commit，两个写事务并发会让 SQLite 报 database is locked。
     await session.commit()
 
     job_id = await task_manager.submit(
@@ -121,7 +142,7 @@ async def trigger_render(
             "mode": body.mode,
         },
     )
-    return {"job_id": job_id, "clip_id": clip.id, "ok": True}
+    return {"job_id": job_id, "clip_id": clip.id, "ok": True, "action": action}
 
 
 @router.post("/render-batch")
@@ -183,34 +204,31 @@ async def trigger_render_batch(
             skipped.append({"song_id": sid, "reason": f"歌曲未就绪({song.status})"})
             continue
 
-        # 检查是否已存在
-        if skip_existing:
-            exist_q = select(Clip).where(
-                Clip.song_id == sid,
-                Clip.ratio == ratio,
-                Clip.mode == mode,
-                Clip.status == "ready",
-            ).limit(1)
-            existing = (await session.execute(exist_q)).scalar_one_or_none()
-            if existing:
-                skipped.append({
-                    "song_id": sid, "reason": "已有同规格片段",
-                    "clip_id": existing.id,
-                })
-                continue
-
         wp_id = await _random_wp_id()
-        clip = Clip(
+        clip, action = await prepare_clip_slot(
+            session,
             song_id=sid,
-            wallpaper_id=wp_id,
-            template_id=template_id,
             ratio=ratio,
             mode=mode,
-            status="pending",
+            template_id=template_id,
+            wallpaper_id=wp_id,
+            reuse_ready=skip_existing,
         )
-        session.add(clip)
         await session.commit()
         await session.refresh(clip)
+
+        if action == ACTION_REUSE_READY:
+            skipped.append({
+                "song_id": sid, "reason": "已有同规格片段",
+                "clip_id": clip.id,
+            })
+            continue
+        if action == ACTION_REUSE_BUSY:
+            skipped.append({
+                "song_id": sid, "reason": "该规格已有进行中任务",
+                "clip_id": clip.id,
+            })
+            continue
 
         job_id = await task_manager.submit(
             JOB_RENDER_CLIP,
@@ -240,6 +258,7 @@ async def delete_clip(clip_id: str, session: AsyncSession = Depends(DbSession)) 
     c = await session.get(Clip, clip_id)
     if not c:
         raise HTTPException(404, "片段不存在")
+    delete_clip_files(c)  # 同步删除视频 + 缩略图物理文件
     await session.delete(c)
     await session.commit()
     return Ok(message="已删除")
@@ -247,10 +266,16 @@ async def delete_clip(clip_id: str, session: AsyncSession = Depends(DbSession)) 
 
 @router.post("/batch-delete", response_model=Ok)
 async def batch_delete_clips(body: dict, session: AsyncSession = Depends(DbSession)) -> Ok:
-    """批量删除片段。"""
+    """批量删除片段（含物理文件）。"""
     ids: list[str] = body.get("ids", [])
     if not ids:
         raise HTTPException(400, "请提供要删除的片段 ID 列表")
+    # 先取出记录以便清理物理文件
+    rows = (await session.execute(
+        select(Clip).where(Clip.id.in_(ids))
+    )).scalars().all()
+    for c in rows:
+        delete_clip_files(c)
     result = await session.execute(sa.delete(Clip).where(Clip.id.in_(ids)))
     await session.commit()
     count = result.rowcount

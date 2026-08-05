@@ -60,7 +60,48 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         # 补全新增列（SQLite 无 ALTER TABLE ADD COLUMN 的 alembic 流程时的兜底）
         await _ensure_columns(conn)
+        # 补全 (song_id, ratio, mode) 唯一约束（含历史去重）
+        await _ensure_clips_unique(conn)
     logger.info("数据库表已就绪: %s", settings.db_url)
+
+
+async def _ensure_clips_unique(conn) -> None:
+    """保证 clips(song_id, ratio, mode) 唯一。
+
+    create_all 不会给已存在的表追加 UniqueConstraint，这里手动建唯一索引。
+    若存在历史重复数据，先去重清理（每个规格保留最新 ready 一条，删其余含文件），
+    再创建索引。幂等。
+    """
+    from sqlalchemy import text
+
+    idx_name = "ix_clips_song_ratio_mode"
+    # 已存在则跳过
+    rows = await conn.execute(text(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name=:n"
+    ), {"n": idx_name})
+    if rows.fetchone() is not None:
+        return
+
+    # 先去重（仅在存在重复时删数据 + 文件）
+    from app.services.clip_lifecycle import dedupe_clips_for_unique_index
+    try:
+        kept, removed = await dedupe_clips_for_unique_index(conn)
+        if removed > 0:
+            logger.info("[db_upgrade] clips 历史去重: 保留 %d, 删除 %d", kept, removed)
+    except Exception as e:
+        logger.warning("[db_upgrade] clips 去重失败: %s", e)
+
+    # 创建唯一索引
+    try:
+        await conn.execute(text(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {idx_name} "
+            f"ON clips(song_id, ratio, mode)"
+        ))
+        logger.info("[db_upgrade] 已创建 clips 唯一索引: %s", idx_name)
+    except Exception as e:
+        logger.error(
+            "[db_upgrade] 创建 clips 唯一索引失败（可能仍有重复数据）: %s", e
+        )
 
 
 async def _ensure_columns(conn) -> None:

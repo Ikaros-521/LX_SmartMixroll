@@ -191,12 +191,15 @@ async def _stage_crawl(
 async def _stage_render(
     job_id: str, song_ids: list[str], ratio: str, mode: str, skip_existing: bool
 ) -> dict:
-    """阶段2：批量合成。为每首歌创建 Clip + 提交并等待合成任务。"""
+    """阶段2：批量合成。为每首歌保证 (song,ratio,mode) 唯一后提交并等待合成任务。"""
     import random as _random
     from sqlalchemy import func as _func
     from app.api.deps import get_default_template
     from app.models import Clip, Wallpaper
     from app.models.job import JOB_RENDER_CLIP
+    from app.services.clip_lifecycle import (
+        ACTION_REUSE_READY, prepare_clip_slot,
+    )
 
     async with db_session() as s:
         t = await get_default_template(s)
@@ -217,41 +220,48 @@ async def _stage_render(
         off = _random.randint(0, total - 1)
         return (await session.execute(q.offset(off).limit(1))).scalar_one_or_none()
 
-    # 为每首歌创建 Clip（每个 Clip 随机分配一个壁纸）
-    clip_specs: list[tuple[str, str, str | None]] = []  # (song_id, clip_id, wp_id)
+    # 为每首歌准备唯一槽位（每个 Clip 随机分配一个壁纸）
+    # 元素: (song_id, clip_id, wp_id, action)
+    clip_specs: list[tuple[str, str, str | None, str]] = []
     async with db_session() as s:
         for sid in song_ids:
-            # skip_existing 检查
-            if skip_existing:
-                exist = await s.execute(
-                    sa.select(Clip).where(
-                        Clip.song_id == sid, Clip.ratio == ratio,
-                        Clip.mode == mode, Clip.status == "ready",
-                    ).limit(1)
-                )
-                existing_clip = exist.scalar_one_or_none()
-                if existing_clip:
-                    clip_specs.append((sid, existing_clip.id, existing_clip.wallpaper_id))
-                    continue
             wp_id = await _random_wp_id(s)
-            clip = Clip(
-                song_id=sid, wallpaper_id=wp_id, template_id=template_id,
-                ratio=ratio, mode=mode, status="pending",
+            clip, action = await prepare_clip_slot(
+                s,
+                song_id=sid, ratio=ratio, mode=mode,
+                template_id=template_id, wallpaper_id=wp_id,
+                reuse_ready=skip_existing,
             )
-            s.add(clip)
             await s.commit()
             await s.refresh(clip)
-            clip_specs.append((sid, clip.id, wp_id))
+            clip_specs.append((sid, clip.id, wp_id, action))
 
     # 逐个提交并等待（受全局并发信号量限制）
+    # REUSE_READY / REUSE_BUSY 表示已有/在跑，无需再提交合成任务
     rendered_clip_ids: list[str] = []
     total = len(clip_specs)
-    for i, (sid, cid, wp_id) in enumerate(clip_specs):
+    for i, (sid, cid, wp_id, action) in enumerate(clip_specs):
         pct = 0.36 + (i / max(1, total)) * 0.54
         # 取歌名用于进度显示
         async with db_session() as s:
             song = await s.get(Song, sid)
             title = song.title if song else sid[:8]
+
+        if action == ACTION_REUSE_READY:
+            rendered_clip_ids.append(cid)
+            logger.info("[pipeline] 复用现成片段 %s (%s)", title, cid)
+            continue
+        if action == "reused_busy":
+            # 等待已在跑的合成任务完成
+            await task_manager.update_progress(job_id, pct, f"等待合成 [{i+1}/{total}] {title}")
+            from app.services.clip_lifecycle import wait_clip_ready
+            ok, err = await wait_clip_ready(cid, timeout=300)
+            if ok:
+                rendered_clip_ids.append(cid)
+            else:
+                logger.warning("[pipeline] 等待合成失败 %s: %s", title, err)
+            continue
+
         await task_manager.update_progress(
             job_id, pct, f"合成 [{i+1}/{total}] {title}"
         )
