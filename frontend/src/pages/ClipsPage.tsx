@@ -16,11 +16,12 @@ import {
   Typography,
   App,
 } from 'antd';
-import { DownloadOutlined, PlayCircleOutlined, MergeCellsOutlined } from '@ant-design/icons';
+import { DownloadOutlined, PlayCircleOutlined, MergeCellsOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
 import { songsApi } from '@/api/songs';
 import { mixApi } from '@/api/mix';
+import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { Clip } from '@/types';
 
@@ -106,6 +107,12 @@ export default function ClipsPage() {
   const delMut = useMutation({
     mutationFn: (id: string) => clipsApi.remove(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['clips'] }),
+  });
+
+  const openPathMut = useMutation({
+    mutationFn: ({ path, select }: { path: string; select?: boolean }) =>
+      systemApi.openPath({ path, select_in_folder: select }),
+    onError: (e: Error) => message.error(e.message),
   });
 
   const batchDelMut = useMutation({
@@ -267,7 +274,7 @@ export default function ClipsPage() {
           },
           { title: '状态', width: 100, render: (_, r) => clipStatus(r) },
           {
-            title: '操作', width: 160, render: (_, r) => (
+            title: '操作', width: 200, render: (_, r) => (
               <Space size="small">
                 <Tooltip title="预览播放">
                   <Button
@@ -275,6 +282,14 @@ export default function ClipsPage() {
                     icon={<PlayCircleOutlined />}
                     disabled={r.status !== 'ready'}
                     onClick={() => setPreviewClip(r)}
+                  />
+                </Tooltip>
+                <Tooltip title="在资源管理器中打开视频文件">
+                  <Button
+                    type="link" size="small"
+                    icon={<FolderOpenOutlined />}
+                    disabled={r.status !== 'ready' || !r.path}
+                    onClick={() => openPathMut.mutate({ path: r.path!, select: true })}
                   />
                 </Tooltip>
                 <Tooltip title="下载">
@@ -408,12 +423,23 @@ export default function ClipsPage() {
         width={previewClip?.ratio === '9:16' ? 420 : 860}
         extra={
           previewClip?.path && (
-            <Button
-              icon={<DownloadOutlined />}
-              href={`${mediaUrl(previewClip.path)}&download=true`}
-            >
-              下载
-            </Button>
+            <Space size="small">
+              <Tooltip title="在资源管理器中选中文件">
+                <Button
+                  icon={<FolderOpenOutlined />}
+                  onClick={() => openPathMut.mutate({ path: previewClip.path!, select: true })}
+                  loading={openPathMut.isPending}
+                >
+                  打开文件夹
+                </Button>
+              </Tooltip>
+              <Button
+                icon={<DownloadOutlined />}
+                href={`${mediaUrl(previewClip.path)}&download=true`}
+              >
+                下载
+              </Button>
+            </Space>
           )
         }
       >
