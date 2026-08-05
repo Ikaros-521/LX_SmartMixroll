@@ -47,7 +47,7 @@ def main() -> int:
             log("backend", f"启动 uvicorn (python={py})")
             procs.append(
                 subprocess.Popen(
-                    [py, "-m", "uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1", "--port", "8000"],
+                    [py, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
                     cwd=str(BACKEND),
                 )
             )
