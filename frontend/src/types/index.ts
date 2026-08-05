@@ -136,6 +136,7 @@ export interface MixProject {
   ratio: '16:9' | '9:16';
   rule: MixRule;
   output_path: string | null;
+  output_local_path?: string | null;
   total_duration: number | null;
   clip_count: number | null;
   status: 'draft' | 'queued' | 'rendering' | 'ready' | 'error';
@@ -145,7 +146,9 @@ export interface MixProject {
   publish_description?: string | null;
   publish_tags?: string[];
   cover_landscape_path?: string | null;  // 横屏封面（B站）
+  cover_landscape_local_path?: string | null;
   cover_portrait_path?: string | null;   // 竖屏封面（抖音）
+  cover_portrait_local_path?: string | null;
   created_at: string | null;
   items?: MixItem[];
 }
