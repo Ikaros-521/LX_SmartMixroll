@@ -209,7 +209,10 @@ async def _check_song_cache(source_ids: list[str] | None = None, keyword: str = 
 
 
 async def _check_clip_cache(song_ids: list[str] | None = None, ratio: str = "16:9", mode: str = "full") -> dict[str, Any]:
-    """查询已有合成片段。"""
+    """查询已有合成片段。
+
+    每首歌曲对 (ratio, mode) 唯一（系统保证），查到的即为最终产物。
+    """
     async with db_session() as s:
         q = sa.select(Clip).where(Clip.status == "ready")
         if song_ids:
@@ -224,6 +227,7 @@ async def _check_clip_cache(song_ids: list[str] | None = None, ratio: str = "16:
                 "clip_id": r.id, "song_id": r.song_id,
                 "ratio": r.ratio, "mode": r.mode,
                 "duration": r.duration, "path": r.path,
+                "width": r.width, "height": r.height,
             }
             for r in rows
         ]
@@ -234,9 +238,16 @@ async def _render_clip(
     song_id: str, ratio: str = "16:9", mode: str = "full",
     wallpaper_id: str | None = None, template_id: str | None = None,
 ) -> dict[str, Any]:
-    """提交单首歌曲合成任务并等待完成。"""
+    """提交单首歌曲合成任务并等待完成。
+
+    幂等：保证 (song_id, ratio, mode) 唯一。已有 ready 片段则复用；
+    error 片段则删除重建；无则新建。不主动覆盖 ready（由用户/上层显式删除重做）。
+    """
     from app.api.deps import get_default_template
     from app.tasks.task_manager import task_manager
+    from app.services.clip_lifecycle import (
+        ACTION_REUSE_BUSY, ACTION_REUSE_READY, prepare_clip_slot, wait_clip_ready,
+    )
 
     async with db_session() as s:
         song = await s.get(Song, song_id)
@@ -264,31 +275,29 @@ async def _render_clip(
                     await s.execute(q.offset(off).limit(1))
                 ).scalar_one_or_none()
 
-        # 检查是否已有 ready clip
-        exist = await s.execute(
-            sa.select(Clip).where(
-                Clip.song_id == song_id, Clip.ratio == ratio,
-                Clip.mode == mode, Clip.status == "ready",
-            ).limit(1)
+        # 保证 (song, ratio, mode) 唯一：幂等策略（有 ready 就复用）
+        clip, action = await prepare_clip_slot(
+            s,
+            song_id=song_id, ratio=ratio, mode=mode,
+            template_id=template_id, wallpaper_id=wallpaper_id,
+            reuse_ready=True,
         )
-        existing_clip = exist.scalar_one_or_none()
-        if existing_clip:
-            return {
-                "success": True, "clip_id": existing_clip.id,
-                "cached": True, "message": "已有现成片段，跳过合成",
-            }
-
-        clip = Clip(
-            song_id=song_id, wallpaper_id=wallpaper_id,
-            template_id=template_id, ratio=ratio, mode=mode,
-            status="pending",
-        )
-        s.add(clip)
         await s.commit()
-        await s.refresh(clip)
         clip_id = clip.id
 
-    # 提交并等待
+    if action == ACTION_REUSE_READY:
+        return {
+            "success": True, "clip_id": clip_id,
+            "cached": True, "message": "已有现成片段，跳过合成",
+        }
+    if action == ACTION_REUSE_BUSY:
+        # 该规格已有进行中任务，等待其完成
+        ok, err = await wait_clip_ready(clip_id, timeout=300)
+        if ok:
+            return {"success": True, "clip_id": clip_id, "message": "等待已有合成任务完成"}
+        return {"success": False, "clip_id": clip_id, "error": err or "等待合成超时"}
+
+    # 提交并等待（created_new / replaced）
     job_id = await task_manager.submit(
         JOB_RENDER_CLIP,
         {"song_id": song_id, "wallpaper_id": wallpaper_id,
@@ -531,7 +540,7 @@ def create_tool_registry() -> ToolRegistry:
 
     registry.register(ToolDef(
         name="check_clip_cache",
-        description="查询已有合成片段（视频）。用于判断哪些歌曲已生成过视频，可直接复用。",
+        description="查询已有合成片段（视频）。每首歌对 (ratio, mode) 唯一，查到的即最终产物，可直接复用。",
         parameters={
             "type": "object",
             "properties": {

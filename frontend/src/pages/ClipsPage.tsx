@@ -62,13 +62,39 @@ export default function ClipsPage() {
       mode: 'full' | 'high_chorus';
     }) => clipsApi.render({ ...v }),
     onSuccess: (res) => {
-      message.success(`已提交合成任务: ${res.job_id.slice(0, 8)}…`);
+      // action: created_new / replaced / reused_ready / reused_busy
+      if (res.action === 'reused_busy' || res.action === 'reused_ready') {
+        message.info(res.message || '该规格已有进行中的合成任务');
+      } else if (res.action === 'replaced') {
+        message.success('已删除旧视频并重新提交合成');
+      } else {
+        message.success(`已提交合成任务: ${res.job_id?.slice(0, 8) ?? ''}…`);
+      }
       setRenderOpen(false);
       form.resetFields();
       qc.invalidateQueries({ queryKey: ['clips'] });
     },
     onError: (e: Error) => message.error(e.message),
   });
+
+  // 监听表单值，检测所选规格是否已有 ready 片段（提示将删除旧视频重做）
+  const watchSong = Form.useWatch('song_id', form);
+  const watchRatio = Form.useWatch('ratio', form);
+  const watchMode = Form.useWatch('mode', form);
+  const existingClip = useQuery({
+    queryKey: ['clips', 'render-check', watchSong, watchRatio, watchMode],
+    queryFn: () =>
+      clipsApi.list({
+        song_id: watchSong,
+        ratio: watchRatio,
+        status: 'ready',
+        page_size: 10,
+      }),
+    enabled: !!watchSong && renderOpen,
+  });
+  const existingReady = (existingClip.data?.items ?? []).find(
+    (c) => c.mode === watchMode,
+  );
 
   const delMut = useMutation({
     mutationFn: (id: string) => clipsApi.remove(id),
@@ -253,6 +279,11 @@ export default function ClipsPage() {
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             ℹ️ 歌曲名带 🎵 表示已关联歌词。合成包含：背景循环 + 逐行歌词字幕 + 标题 + 进度条。
           </Typography.Text>
+          {existingReady && (
+            <Typography.Text type="warning" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+              ⚠️ 该歌曲该尺寸已有合成视频，提交后将<strong>删除旧视频</strong>并重新合成。
+            </Typography.Text>
+          )}
         </Form>
       </Modal>
 
