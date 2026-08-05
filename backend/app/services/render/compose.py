@@ -51,9 +51,11 @@ class ComposeResult:
     error: Optional[str] = None
 
 
-# 字体路径（Windows）
-_FONT_MSYH = r"C\:/Windows/Fonts/msyh.ttc"  # ffmpeg drawtext 需要（注意转义冒号）
-_FONT_SIMHEI = r"C\:/Windows/Fonts/simhei.ttf"
+# 标题/歌手字体（飞花宋体 FlyFlowerSong，SIL OFL 1.1 免费可商用）。
+# drawtext 用 fontfile 绝对路径，因此跨平台无需在系统安装字体。
+# 注意 ffmpeg drawtext 的 fontfile 里冒号要转义（"C\:/..."）。
+_FONT_FILE = settings.fonts_dir / settings.DEFAULT_FONT_FILE
+_FONT_FOR_DRAWTEXT = str(_FONT_FILE).replace("\\", "/").replace(":", r"\:")
 
 
 async def compose_clip(
@@ -123,9 +125,14 @@ async def compose_clip(
     # 视频滤镜链：循环背景 + 字幕烧录 + 标题 + 进度条
     vf_parts: list[str] = []
 
-    # 字幕烧录（libass）。注意 ass 路径在 Windows 需转义
+    # 字幕烧录（libass）。注意 ass 路径在 Windows 需转义。
+    # fontsdir 指向自带字体目录，让 ASS 里的 fontname 能命中项目内置的
+    # 免费可商用字体（飞花宋体），不依赖目标机器的系统字体。
     ass_path_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
-    vf_parts.append(f"subtitles='{ass_path_escaped}'")
+    fontsdir_escaped = str(settings.fonts_dir).replace("\\", "/").replace(":", r"\:")
+    vf_parts.append(
+        f"subtitles='{ass_path_escaped}':fontsdir='{fontsdir_escaped}'"
+    )
 
     # 标题（左上角）
     title_text = _escape_drawtext(inp.title or "")
@@ -134,13 +141,13 @@ async def compose_clip(
         # 标题 + 歌师，半透明白色
         title_y = 40
         vf_parts.append(
-            f"drawtext=fontfile='{_FONT_MSYH}':text='{title_text}':"
+            f"drawtext=fontfile='{_FONT_FOR_DRAWTEXT}':text='{title_text}':"
             f"x=50:y={title_y}:fontsize=42:fontcolor=white@0.92:"
             f"shadowx=1:shadowy=1:shadowcolor=black@0.6"
         )
         if artist_text:
             vf_parts.append(
-                f"drawtext=fontfile='{_FONT_MSYH}':text='{artist_text}':"
+                f"drawtext=fontfile='{_FONT_FOR_DRAWTEXT}':text='{artist_text}':"
                 f"x=50:y={title_y + 56}:fontsize=28:fontcolor=white@0.7"
             )
 
@@ -206,7 +213,7 @@ def _default_style(ratio: str) -> SubtitleStyle:
     """按宽高比给默认字幕样式（保持与 SubtitleStyle 默认可读性一致）。"""
     if ratio == "9:16":
         return SubtitleStyle(
-            fontsize=52,
+            fontsize=60,
             alignment=2,
             margin_v=180,
             outline=5.0,
@@ -214,7 +221,7 @@ def _default_style(ratio: str) -> SubtitleStyle:
             bold=-1,
         )
     return SubtitleStyle(
-        fontsize=56,
+        fontsize=64,
         alignment=2,
         margin_v=90,
         outline=5.0,
