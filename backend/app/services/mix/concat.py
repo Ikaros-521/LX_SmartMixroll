@@ -106,7 +106,7 @@ async def _concat_simple(
     if need_normalize:
         total = len(paths)
         for i, p in enumerate(paths):
-            await _progress(on_progress, i / total * 0.4, f"规格化片段 {i+1}/{total}")
+            _progress(on_progress, i / total * 0.4, f"规格化片段 {i+1}/{total}")
             norm = await _normalize_clip(p, work / f"norm_{i:04d}.mp4", w, h, do_fade, fade_dur)
             norm_paths.append(str(norm))
     else:
@@ -119,7 +119,7 @@ async def _concat_simple(
         encoding="utf-8",
     )
 
-    await _progress(on_progress, 0.45, "拼接中")
+    _progress(on_progress, 0.45, "拼接中")
     args = [
         "-f", "concat", "-safe", "0", "-i", str(list_file),
         *video_encode_args(),
@@ -134,7 +134,7 @@ async def _concat_simple(
         return ConcatResult(False, "", 0, len(paths), error=res.error_message())
 
     dur = await probe_duration(str(out_path)) or 0.0
-    await _progress(on_progress, 1.0, "完成")
+    _progress(on_progress, 1.0, "完成")
     return ConcatResult(True, str(out_path), dur, len(paths))
 
 
@@ -154,7 +154,7 @@ async def _concat_xfade(
     norm_paths: list[str] = []
     durations: list[float] = []
     for i, p in enumerate(paths):
-        await _progress(on_progress, i / total * 0.4, f"规格化片段 {i+1}/{total}")
+        _progress(on_progress, i / total * 0.4, f"规格化片段 {i+1}/{total}")
         d = await probe_duration(p) or 0
         durations.append(d)
         norm = await _normalize_clip(p, work / f"norm_{i:04d}.mp4", w, h, False, 0, ensure_audio=True)
@@ -197,7 +197,7 @@ async def _concat_xfade(
     final_v = prev_v
     final_a = prev_a
 
-    await _progress(on_progress, 0.45, "xfade 拼接中")
+    _progress(on_progress, 0.45, "xfade 拼接中")
     args = [
         *inputs,
         "-filter_complex", filter_complex,
@@ -221,7 +221,7 @@ async def _concat_xfade(
         )
 
     dur = await probe_duration(str(out_path)) or 0.0
-    await _progress(on_progress, 1.0, "完成")
+    _progress(on_progress, 1.0, "完成")
     return ConcatResult(True, str(out_path), dur, total)
 
 
@@ -296,14 +296,18 @@ async def _probe_dims(path: str) -> tuple[int, int]:
     return 1920, 1080
 
 
-async def _progress(on_progress, p: float, msg: str = "") -> None:
+def _progress(on_progress, p: float, msg: str = "") -> None:
+    """同步触发进度回调。
+
+    ffmpeg 的 on_progress 是同步回调（在 stderr 读取循环里调用），
+    因此本函数也必须是同步的——否则返回的协程在调用处（如 ffmpeg.py）
+    不会被 await，触发「coroutine was never awaited」。
+
+    上层回调（如 mix_tasks.on_prog）自行用 run_coroutine_threadsafe 调度
+    到主事件循环，这里无需再做异步封装。
+    """
     if on_progress:
-        import asyncio
-        asyncio.create_task(_emit(on_progress, p, msg))
-
-
-async def _emit(cb, p, msg) -> None:
-    try:
-        cb(p, msg)
-    except Exception:
-        pass
+        try:
+            on_progress(p, msg)
+        except Exception:  # noqa: BLE001
+            pass
