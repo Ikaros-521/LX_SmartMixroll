@@ -55,7 +55,7 @@ _EDGE_PUNCT = (
     ",.;:!?'\""                   # 英文标点
     "()[]{}<>"                    # 英文括号
     "-–—~"                        # 连字符 / 破折号
-    " \t"                         # 空白
+    " \t\u3000"                   # 半角/全角空白与制表符
 )
 
 
@@ -105,6 +105,23 @@ def _clean_lyric_text(text: str) -> str:
     # 1. 移除括起来的版权片段
     text = _RE_COPYRIGHT_BRACKET.sub("", text)
     # 2. 去掉首尾标点（清洗后可能露出新的首尾标点，循环收敛即可）
+    prev = None
+    while prev != text:
+        prev = text
+        text = _strip_edge_punct(text)
+    return text
+
+
+def clean_edge_punct(text: str) -> str:
+    """去掉一行歌词首尾的标点（公开接口，供字幕烧录前兜底使用）。
+
+    与 `_clean_lyric_text` 的区别：本函数只做边界标点剥离（含版权片段
+    移除后可能新露出的边界标点的收敛），不做版权片段本身的移除——版权
+    片段移除应在解析阶段完成。这里作为字幕生成前的最后一道防线，确保
+    无论上游 text 来自哪里，烧进 ASS 的字幕行都不会带首尾标点。
+    """
+    if not text:
+        return text
     prev = None
     while prev != text:
         prev = text

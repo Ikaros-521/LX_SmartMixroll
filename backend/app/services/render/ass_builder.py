@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from app.services.render.lyrics import LyricLine, ParsedLyrics
+from app.services.render.lyrics import LyricLine, ParsedLyrics, clean_edge_punct
 
 
 def _fmt_ass_time(sec: float) -> str:
@@ -144,7 +144,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, Effect, Text
             end = max(start + 1.0, duration)
         end = min(end, duration)
 
-        text = _escape_ass_text(ln.text)
+        # 烧录前最后兜底一次首尾标点清洗：无论上游 text 来自哪里（LRC 解析、
+        # YRC 误解析残留、版权片段移除后新露出的标点），进 ASS 前都不带首尾标点。
+        text = _escape_ass_text(clean_edge_punct(ln.text))
         # 当前行：高亮 Active 样式，加淡入效果
         events.append(
             f"Dialogue: 1,{_fmt_ass_time(start)},{_fmt_ass_time(end)},Active,,0,0,0,,{text}"

@@ -10,10 +10,13 @@ import JobsPage from '@/pages/JobsPage';
 import DashboardPage from '@/pages/DashboardPage';
 import AgentPage from '@/pages/AgentPage';
 import { useJobStream } from '@/hooks/useJobStream';
+import { useAgentStream } from '@/hooks/useAgentStream';
 
 export default function App() {
-  // 全局建立一次 SSE 连接
+  // 全局建立一次 SSE 连接（任务进度 + Agent 会话流）
+  // Agent 流必须全局挂载：否则切页时 AgentPage unmount 会断流
   useJobStream();
+  useAgentStream();
 
   return (
     <Routes>

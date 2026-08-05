@@ -165,7 +165,11 @@ class ConversationOrchestrator:
         )
 
     async def cancel(self) -> None:
-        """取消当前执行。"""
+        """取消当前执行。
+
+        会等待后台 task 结束，但最多等 5 秒——避免删除/取消请求被卡死的 LLM
+        流式调用无限期拖住（task 仍被 cancel，只是不再阻塞调用方）。
+        """
         self._cancelled = True
         # 如果正在等卡片响应，触发取消
         if self._current_card_id:
@@ -174,9 +178,17 @@ class ConversationOrchestrator:
         if self._task and not self._task.done():
             self._task.cancel()
             try:
-                await self._task
+                # 限时等待：删除会话等场景不能被卡死的 LLM 流拖死
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[orchestrator %s] cancel 等待 task 超时（5s），不再阻塞", self.session_id,
+                )
             except asyncio.CancelledError:
                 pass
+            except Exception as e:
+                # task 内部异常不影响取消流程
+                logger.debug("[orchestrator %s] cancel 时 task 抛出: %s", self.session_id, e)
         await self._emit({"type": "cancelled"})
         remove_orchestrator(self.session_id)
         logger.info("[orchestrator %s] 已取消", self.session_id)
