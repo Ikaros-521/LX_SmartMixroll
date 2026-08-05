@@ -6,6 +6,7 @@ import json
 import uuid
 from typing import Any
 
+import asyncio
 import sqlalchemy as sa
 
 from app.core.config import media_subdir
@@ -116,10 +117,15 @@ async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
         name_base = name_base.replace(ch, "_")
     out_path = out_dir / f"{name_base}_{rule.ratio.replace(':', 'x')}_{uuid.uuid4().hex[:6]}.mp4"
 
+    # 拼接回调会在 ffmpeg 子线程里跑，提前捕获主事件循环以安全调度协程。
+    main_loop = asyncio.get_running_loop()
+
     def on_prog(p: float, msg: str = "") -> None:
-        import asyncio
-        asyncio.create_task(
-            task_manager.update_progress(job_id, 0.1 + p * 0.88, msg or "拼接中")
+        # on_prog 是同步回调（在 ffmpeg 子线程里跑），用 run_coroutine_threadsafe
+        # 把协程安全地调度回主事件循环，避免「coroutine was never awaited」。
+        asyncio.run_coroutine_threadsafe(
+            task_manager.update_progress(job_id, 0.1 + p * 0.88, msg or "拼接中"),
+            main_loop,
         )
 
     res = await concat_clips(
