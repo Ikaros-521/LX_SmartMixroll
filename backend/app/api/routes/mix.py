@@ -49,6 +49,8 @@ def _serialize(p: MixProject, include_items: bool = False) -> dict[str, Any]:
         "cover_landscape_local_path": _resolve_local_path(p.cover_landscape_path),
         "cover_portrait_path": p.cover_portrait_path,
         "cover_portrait_local_path": _resolve_local_path(p.cover_portrait_path),
+        "cover_ratio_4_3_path": p.cover_ratio_4_3_path,
+        "cover_ratio_4_3_local_path": _resolve_local_path(p.cover_ratio_4_3_path),
         "created_at": p.created_at.isoformat() if p.created_at else None,
     }
     if include_items:

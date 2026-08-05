@@ -149,6 +149,8 @@ export interface MixProject {
   cover_landscape_local_path?: string | null;
   cover_portrait_path?: string | null;   // 竖屏封面（抖音）
   cover_portrait_local_path?: string | null;
+  cover_ratio_4_3_path?: string | null;  // 4:3封面（B站首页）
+  cover_ratio_4_3_local_path?: string | null;
   created_at: string | null;
   items?: MixItem[];
 }

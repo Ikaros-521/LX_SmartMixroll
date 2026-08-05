@@ -132,6 +132,7 @@ async def generate_cover_task(job_id: str, payload: dict[str, Any]) -> dict[str,
             sa.update(MixProject).where(MixProject.id == project_id).values(
                 cover_landscape_path=res.landscape_path,
                 cover_portrait_path=res.portrait_path,
+                cover_ratio_4_3_path=res.ratio_4_3_path,
             )
         )
         await s.commit()
@@ -140,6 +141,7 @@ async def generate_cover_task(job_id: str, payload: dict[str, Any]) -> dict[str,
     return {
         "cover_landscape_path": res.landscape_path,
         "cover_portrait_path": res.portrait_path,
+        "cover_ratio_4_3_path": res.ratio_4_3_path,
     }
 
 

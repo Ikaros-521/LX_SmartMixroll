@@ -35,6 +35,7 @@ class MixProject(Base, PKMixin, TimestampMixin):
     # 封面图（由视频截图拼图生成）
     cover_landscape_path: Mapped[str | None] = mapped_column(String(512), nullable=True)  # 横屏(B站)
     cover_portrait_path: Mapped[str | None] = mapped_column(String(512), nullable=True)   # 竖屏(抖音)
+    cover_ratio_4_3_path: Mapped[str | None] = mapped_column(String(512), nullable=True)  # 4:3(B站首页)
 
     items = relationship(
         "MixItem", back_populates="project", cascade="all, delete-orphan",

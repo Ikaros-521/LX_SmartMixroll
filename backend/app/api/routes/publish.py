@@ -87,5 +87,6 @@ async def remove_cover(pid: str, session: AsyncSession = Depends(DbSession)) -> 
         raise HTTPException(404, "项目不存在")
     p.cover_landscape_path = None
     p.cover_portrait_path = None
+    p.cover_ratio_4_3_path = None
     await session.commit()
     return {"ok": True}

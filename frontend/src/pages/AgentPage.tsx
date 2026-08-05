@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  Button, Input, Layout, List, Space, Spin, Tag, Typography, App, Popconfirm, Empty, Avatar,
+  Button, Input, Layout, List, Space, Spin, Tag, Typography, App, Popconfirm, Empty, Avatar, Modal,
 } from 'antd';
 import {
   RobotOutlined, UserOutlined, SendOutlined, PlusOutlined,
@@ -28,6 +28,8 @@ export default function AgentPage() {
   const qc = useQueryClient();
   const { message: msgApi } = App.useApp();
   const [inputText, setInputText] = useState('');
+  const [showGoalInput, setShowGoalInput] = useState(false);
+  const [goalInput, setGoalInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<any>(null);
 
@@ -122,15 +124,27 @@ export default function AgentPage() {
   // ── 新建会话 ──
   const createMut = useMutation({
     mutationFn: async (goal: string) => {
-      const res = await agentApi.create({ goal });
-      return res.session;
+      try {
+        const res = await agentApi.create({ goal });
+        if (!res.ok) {
+          throw new Error('创建会话失败');
+        }
+        return res.session;
+      } catch (error) {
+        console.error('创建会话错误:', error);
+        throw error;
+      }
     },
     onSuccess: (session) => {
+      console.log('会话创建成功:', session.id);
       qc.invalidateQueries({ queryKey: ['agent-sessions'] });
       selectSession(session.id);
       msgApi.success('Agent 已启动，正在分析你的需求…');
     },
-    onError: (e: Error) => msgApi.error(e.message),
+    onError: (e: Error) => {
+      console.error('创建会话失败:', e.message);
+      msgApi.error(`创建失败: ${e.message}`);
+    },
   });
 
   // ── 卡片响应 ──
@@ -336,8 +350,9 @@ export default function AgentPage() {
           <Button
             type="primary" block icon={<PlusOutlined />}
             onClick={() => {
-              const goal = prompt('输入你的视频想法：');
-              if (goal?.trim()) createMut.mutate(goal.trim());
+              console.log('新建会话按钮被点击');
+              setShowGoalInput(true);
+              setGoalInput('');
             }}
             loading={createMut.isPending}
           >
@@ -504,6 +519,35 @@ export default function AgentPage() {
           )}
         </div>
       </Content>
+
+      {/* 新建会话输入对话框 */}
+      <Modal
+      title="输入视频想法"
+      open={showGoalInput}
+      onOk={() => {
+        if (goalInput.trim()) {
+          console.log('开始创建会话，目标:', goalInput.trim());
+          createMut.mutate(goalInput.trim());
+          setShowGoalInput(false);
+        }
+      }}
+      onCancel={() => {
+        console.log('用户取消创建会话');
+        setShowGoalInput(false);
+        setGoalInput('');
+      }}
+      confirmLoading={createMut.isPending}
+      okText="开始"
+      cancelText="取消"
+    >
+      <Input.TextArea
+        value={goalInput}
+        onChange={(e) => setGoalInput(e.target.value)}
+        placeholder="描述你想做的视频，例如：用周杰伦最热门的 9 首歌做一期 16:9 混剪"
+        rows={4}
+        autoFocus
+      />
+    </Modal>
     </Layout>
   );
 }
