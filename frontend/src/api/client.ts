@@ -24,6 +24,8 @@ export const JOB_TYPE_LABEL: Record<string, string> = {
   render_mix: '混排拼接',
   pipeline: '流水线',
   agent: 'AI导演',
+  generate_publish_info: '生成发布信息',
+  generate_cover: '生成封面',
 };
 
 export const STATUS_LABEL: Record<string, string> = {

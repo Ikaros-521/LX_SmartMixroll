@@ -26,6 +26,16 @@ class MixProject(Base, PKMixin, TimestampMixin):
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     error: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
+    # ---- 发布信息（一键生成，供 B站/抖音发布使用）----
+    # 标题/简介/标签由 LLM 生成；可手动编辑覆盖
+    publish_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    publish_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 标签 JSON 数组：["华语","周杰伦","热门"]
+    publish_tags_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 封面图（由视频截图拼图生成）
+    cover_landscape_path: Mapped[str | None] = mapped_column(String(512), nullable=True)  # 横屏(B站)
+    cover_portrait_path: Mapped[str | None] = mapped_column(String(512), nullable=True)   # 竖屏(抖音)
+
     items = relationship(
         "MixItem", back_populates="project", cascade="all, delete-orphan",
         order_by="MixItem.order", lazy="selectin",

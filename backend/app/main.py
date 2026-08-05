@@ -32,7 +32,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import agent, clips, jobs, media, mix, pipelines, songs, system, templates, wallpapers
+from app.api.routes import agent, clips, jobs, media, mix, pipelines, publish, songs, system, templates, wallpapers
 from app.core.config import settings
 from app.core.logging import get_logger, setup_logging
 from app.db import close_db, init_db
@@ -166,6 +166,7 @@ def create_app() -> FastAPI:
     app.include_router(templates.router, prefix=prefix)
     app.include_router(clips.router, prefix=prefix)
     app.include_router(mix.router, prefix=prefix)
+    app.include_router(publish.router, prefix=prefix)
     app.include_router(pipelines.router, prefix=prefix)
     app.include_router(agent.router, prefix=prefix)
     app.include_router(jobs.router, prefix=prefix)

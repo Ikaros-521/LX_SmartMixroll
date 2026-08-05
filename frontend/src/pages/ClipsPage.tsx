@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Drawer,
   Form,
+  Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Select,
@@ -13,10 +16,11 @@ import {
   Typography,
   App,
 } from 'antd';
-import { DownloadOutlined, PlayCircleOutlined } from '@ant-design/icons';
+import { DownloadOutlined, PlayCircleOutlined, MergeCellsOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
 import { songsApi } from '@/api/songs';
+import { mixApi } from '@/api/mix';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { Clip } from '@/types';
 
@@ -28,13 +32,16 @@ function mediaUrl(path: string | null | undefined): string | null {
 
 export default function ClipsPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const [ratio, setRatio] = useState<string>();
   const [renderOpen, setRenderOpen] = useState(false);
   const [form] = Form.useForm();
+  const [mixForm] = Form.useForm();
   const [previewClip, setPreviewClip] = useState<Clip | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [mixOpen, setMixOpen] = useState(false);
   const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
@@ -111,6 +118,40 @@ export default function ClipsPage() {
     onError: (e: Error) => message.error(e.message),
   });
 
+  // 选中片段的 ratio 一致性检查（混排要求所有片段宽高比一致）
+  const selectedClips = (data?.items ?? []).filter((c) => selectedIds.includes(c.id));
+  const selectedRatios = new Set(selectedClips.map((c) => c.ratio));
+  const selectedRatioReady =
+    selectedIds.length >= 2 &&
+    selectedRatios.size === 1 &&
+    selectedClips.every((c) => c.status === 'ready');
+  const selectedRatio = selectedRatios.size === 1 ? [...selectedRatios][0] : undefined;
+
+  // 自定义混排：用选中的 clip_ids 创建 sort=custom 的混排项目
+  const createMixMut = useMutation({
+    mutationFn: (v: { name: string; transition: 'none' | 'fade' | 'xfade'; transition_duration: number }) =>
+      mixApi.create({
+        name: v.name,
+        ratio: selectedRatio as '16:9' | '9:16',
+        rule: {
+          filter: {},
+          sort: 'custom',
+          custom_order: selectedIds,
+          transition: v.transition,
+          transition_duration: v.transition_duration,
+        },
+      }),
+    onSuccess: () => {
+      message.success('已创建混排项目，可在「混排」页生成视频');
+      setMixOpen(false);
+      setSelectedIds([]);
+      mixForm.resetFields();
+      qc.invalidateQueries({ queryKey: ['mix'] });
+      navigate('/mix');
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
   // 任务进度映射到 clip 状态（SSE 推送）
   const clipStatus = (c: Clip) => {
     // 同歌曲的 running render 任务表示该 clip 在合成
@@ -158,6 +199,30 @@ export default function ClipsPage() {
             批量删除{selectedIds.length > 0 && ` (${selectedIds.length})`}
           </Button>
         </Popconfirm>
+        <Tooltip
+          title={
+            selectedIds.length < 2
+              ? '至少选择 2 个片段'
+              : !selectedRatioReady
+                ? '所选片段必须是「就绪」状态且宽高比一致'
+                : '用选中的片段创建一个自定义混排项目'
+          }
+        >
+          <Button
+            icon={<MergeCellsOutlined />}
+            disabled={!selectedRatioReady}
+            onClick={() => {
+              mixForm.setFieldsValue({
+                name: '',
+                transition: 'xfade',
+                transition_duration: 0.5,
+              });
+              setMixOpen(true);
+            }}
+          >
+            加入混排{selectedIds.length > 0 && ` (${selectedIds.length})`}
+          </Button>
+        </Tooltip>
         <Typography.Text type="secondary">
           合成流程：选歌曲 → 选宽高比/模式 → 提交 → 后台 FFmpeg 合成（含歌词字幕、标题、进度条）
         </Typography.Text>
@@ -284,6 +349,54 @@ export default function ClipsPage() {
               ⚠️ 该歌曲该尺寸已有合成视频，提交后将<strong>删除旧视频</strong>并重新合成。
             </Typography.Text>
           )}
+        </Form>
+      </Modal>
+
+      {/* 自定义混排项目（用选中的 clip 创建） */}
+      <Modal
+        title="加入混排"
+        open={mixOpen}
+        onCancel={() => setMixOpen(false)}
+        onOk={() => mixForm.submit()}
+        confirmLoading={createMixMut.isPending}
+        okText="创建并前往混排页"
+        destroyOnClose
+        width={480}
+      >
+        <Form
+          form={mixForm}
+          layout="vertical"
+          onFinish={(v) => createMixMut.mutate(v)}
+        >
+          <Typography.Paragraph>
+            将用选中的 <strong>{selectedIds.length}</strong> 个片段创建混排项目
+            {selectedRatio && <>（宽高比 <Tag>{selectedRatio}</Tag>）</>}，
+            片段顺序按当前列表顺序。
+          </Typography.Paragraph>
+          <Form.Item
+            name="name"
+            label="项目名"
+            rules={[{ required: true, message: '请输入项目名' }]}
+          >
+            <Input placeholder="例如：深夜emo音乐合集" maxLength={40} />
+          </Form.Item>
+          <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+            <Form.Item name="transition" label="转场" style={{ flex: 1 }}>
+              <Select
+                options={[
+                  { value: 'xfade', label: '交叉淡化（推荐）' },
+                  { value: 'fade', label: '淡入淡出' },
+                  { value: 'none', label: '无转场（直接拼接）' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item name="transition_duration" label="转场时长(秒)" style={{ flex: 1 }}>
+              <InputNumber min={0} max={3} step={0.1} style={{ width: '100%' }} />
+            </Form.Item>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            创建后可在「混排」页点击「生成」合成视频，再「一键生成」发布信息和封面。
+          </Typography.Text>
         </Form>
       </Modal>
 

@@ -14,11 +14,12 @@ import {
   Typography,
   App,
 } from 'antd';
-import { DownloadOutlined, PlayCircleOutlined, EyeOutlined } from '@ant-design/icons';
+import { DownloadOutlined, PlayCircleOutlined, EyeOutlined, ShareAltOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
 import { useJobsStore } from '@/stores/jobsStore';
 import SortableClipList from '@/components/SortableClipList';
+import PublishDrawer from '@/components/PublishDrawer';
 import type { MixProject, MixRule } from '@/types';
 
 function mediaUrl(path: string | null | undefined): string | null {
@@ -41,6 +42,7 @@ export default function MixPage() {
   const [form] = Form.useForm();
   const [detailProject, setDetailProject] = useState<MixProject | null>(null);
   const [previewData, setPreviewData] = useState<PreviewResult | null>(null);
+  const [publishProjectId, setPublishProjectId] = useState<string | null>(null);
   const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
@@ -210,6 +212,14 @@ export default function MixPage() {
                 >
                   生成
                 </Button>
+                <Button
+                  type="link" size="small"
+                  icon={<ShareAltOutlined />}
+                  disabled={r.status !== 'ready'}
+                  onClick={() => setPublishProjectId(r.id)}
+                >
+                  发布
+                </Button>
                 <Popconfirm title="删除该项目？" onConfirm={() => delMut.mutate(r.id)}>
                   <Button type="link" danger size="small">删除</Button>
                 </Popconfirm>
@@ -364,6 +374,12 @@ export default function MixPage() {
           </div>
         )}
       </Drawer>
+
+      {/* 发布信息抽屉 */}
+      <PublishDrawer
+        projectId={publishProjectId}
+        onClose={() => setPublishProjectId(null)}
+      />
     </div>
   );
 }
