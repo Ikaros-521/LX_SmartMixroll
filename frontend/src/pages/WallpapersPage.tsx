@@ -2,16 +2,20 @@ import { useState } from 'react';
 import {
   Button,
   Drawer,
+  Form,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Select,
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   App,
 } from 'antd';
+import { EditOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { wallpapersApi } from '@/api/wallpapers';
 import { useJobsStore } from '@/stores/jobsStore';
@@ -49,6 +53,11 @@ export default function WallpapersPage() {
   const [preview, setPreview] = useState<Wallpaper | null>(null);
 
   const [selectedWallpaperIds, setSelectedWallpaperIds] = useState<string[]>([]);
+
+  // 编辑素材元数据（标签/主题/分辨率/时长）
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm] = Form.useForm();
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['wallpapers', filters, page],
@@ -136,6 +145,35 @@ export default function WallpapersPage() {
   const delMut = useMutation({
     mutationFn: (id: string) => wallpapersApi.remove(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['wallpapers'] }),
+  });
+
+  const openEdit = (w: Wallpaper) => {
+    setEditingId(w.id);
+    editForm.setFieldsValue({
+      theme: w.theme ?? undefined,
+      tags: w.tags ?? [],
+      width: w.width ?? undefined,
+      height: w.height ?? undefined,
+      duration: w.duration ?? undefined,
+    });
+    setEditOpen(true);
+  };
+
+  const editMut = useMutation({
+    mutationFn: (v: {
+      theme?: string;
+      tags?: string[];
+      width?: number;
+      height?: number;
+      duration?: number;
+    }) => wallpapersApi.update(editingId!, v),
+    onSuccess: () => {
+      message.success('已保存');
+      setEditOpen(false);
+      setEditingId(null);
+      qc.invalidateQueries({ queryKey: ['wallpapers'] });
+    },
+    onError: (e: Error) => message.error(e.message),
   });
 
   const batchDelMut = useMutation({
@@ -244,9 +282,16 @@ export default function WallpapersPage() {
             title: '时长', width: 90, render: (_, r) =>
               r.duration ? `${r.duration.toFixed(1)}s` : '-',
           },
+          {
+            title: '标签', dataIndex: 'tags', width: 180, ellipsis: true,
+            render: (tags: string[]) =>
+              tags && tags.length
+                ? tags.slice(0, 3).map((t) => <Tag key={t}>{t}</Tag>)
+                : <span style={{ color: '#ccc' }}>-</span>,
+          },
           { title: '状态', dataIndex: 'status', width: 90, render: statusTag },
           {
-            title: '操作', width: 120, render: (_, r) => (
+            title: '操作', width: 160, render: (_, r) => (
               <Space size="small">
                 <Button
                   type="link" size="small"
@@ -255,6 +300,13 @@ export default function WallpapersPage() {
                 >
                   预览
                 </Button>
+                <Tooltip title="编辑标签/分辨率">
+                  <Button
+                    type="link" size="small"
+                    icon={<EditOutlined />}
+                    onClick={() => openEdit(r)}
+                  />
+                </Tooltip>
                 <Popconfirm title="删除该素材？" onConfirm={() => delMut.mutate(r.id)}>
                   <Button type="link" danger size="small">删除</Button>
                 </Popconfirm>
@@ -462,6 +514,50 @@ export default function WallpapersPage() {
             ℹ️ 视频(mp4/mov/webm) 直接用作循环背景；图片(jpg/png) 自动生成 Ken Burns 缓慢缩放效果。
           </Typography.Text>
         </Space>
+      </Modal>
+
+      {/* 编辑素材元数据 */}
+      <Modal
+        title="编辑素材"
+        open={editOpen}
+        onCancel={() => { setEditOpen(false); setEditingId(null); }}
+        onOk={() => editForm.submit()}
+        confirmLoading={editMut.isPending}
+        okText="保存"
+        destroyOnClose
+        width={520}
+      >
+        <Form form={editForm} layout="vertical" onFinish={(v) => editMut.mutate(v)}>
+          <Form.Item name="theme" label="主题">
+            <Input placeholder="如 nature / city" />
+          </Form.Item>
+          <Form.Item
+            name="tags"
+            label="标签"
+            tooltip="用于搜索与合成时筛选匹配。回车或逗号添加。"
+          >
+            <Select
+              mode="tags"
+              placeholder="输入标签后回车"
+              tokenSeparators={[',']}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+          <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+            <Form.Item name="width" label="宽 (px)" style={{ flex: 1 }}>
+              <InputNumber min={1} max={16384} style={{ width: '100%' }} placeholder="如 1920" />
+            </Form.Item>
+            <Form.Item name="height" label="高 (px)" style={{ flex: 1 }}>
+              <InputNumber min={1} max={16384} style={{ width: '100%' }} placeholder="如 1080" />
+            </Form.Item>
+            <Form.Item name="duration" label="时长 (秒)" style={{ flex: 1 }}>
+              <InputNumber min={0} step={0.1} style={{ width: '100%' }} placeholder="如 12.5" />
+            </Form.Item>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ 分辨率/时长可手动修正（探测失败或想覆盖时）。留空则不修改原值。
+          </Typography.Text>
+        </Form>
       </Modal>
 
       {/* 预览抽屉 */}

@@ -65,6 +65,15 @@ class MaterialMetaModel(BaseModel):
     theme: Optional[str] = None
 
 
+class WallpaperUpdate(BaseModel):
+    """编辑素材元数据（手动修正标签/分辨率/主题等）。"""
+    theme: Optional[str] = None
+    tags: Optional[list[str]] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    duration: Optional[float] = None
+
+
 class MaterialDownloadBatchRequest(BaseModel):
     """批量下载勾选的素材（创建异步任务）。"""
     materials: List[MaterialMetaModel]

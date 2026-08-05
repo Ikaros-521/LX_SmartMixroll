@@ -16,6 +16,14 @@ export const wallpapersApi = {
 
   get: (id: string) => api.get<Wallpaper>(`/wallpapers/${id}`).then((r) => r.data),
 
+  update: (id: string, data: {
+    theme?: string | null;
+    tags?: string[];
+    width?: number | null;
+    height?: number | null;
+    duration?: number | null;
+  }) => api.patch<Wallpaper>(`/wallpapers/${id}`, data).then((r) => r.data),
+
   remove: (id: string) => api.delete(`/wallpapers/${id}`).then((r) => r.data),
 
   removeBatch: (ids: string[]) =>

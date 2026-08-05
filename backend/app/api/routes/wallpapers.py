@@ -17,6 +17,7 @@ from app.schemas import (
     MaterialSearchPreviewRequest,
     Ok,
     WallpaperSearchRequest,
+    WallpaperUpdate,
 )
 from app.tasks import task_manager
 
@@ -81,6 +82,26 @@ async def get_wallpaper(wid: str, session: AsyncSession = Depends(DbSession)) ->
     w = await session.get(Wallpaper, wid)
     if not w:
         raise HTTPException(404, "素材不存在")
+    return _serialize(w)
+
+
+@router.patch("/{wid}")
+async def update_wallpaper(
+    wid: str, body: WallpaperUpdate, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """手动编辑素材元数据（标签/主题/分辨率/时长）。
+
+    用于修正探测失败的分辨率、补充分类标签或调整主题，便于合成时按规格匹配素材。
+    """
+    w = await session.get(Wallpaper, wid)
+    if not w:
+        raise HTTPException(404, "素材不存在")
+    data = body.model_dump(exclude_unset=True)
+    if "tags" in data and data["tags"] is not None:
+        data["tags"] = json.dumps(data["tags"], ensure_ascii=False)
+    for k, v in data.items():
+        setattr(w, k, v)
+    await session.commit()
     return _serialize(w)
 
 

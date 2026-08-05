@@ -28,6 +28,7 @@ from app.schemas.wallpaper import (
     WallpaperFilter,
     WallpaperOut,
     WallpaperSearchRequest,
+    WallpaperUpdate,
 )
 
 __all__ = [
@@ -49,6 +50,7 @@ __all__ = [
     "WallpaperOut",
     "WallpaperSearchRequest",
     "WallpaperFilter",
+    "WallpaperUpdate",
     "MaterialMetaModel",
     "MaterialSearchPreviewRequest",
     "MaterialDownloadBatchRequest",
