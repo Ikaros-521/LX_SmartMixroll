@@ -392,6 +392,18 @@ class ConversationOrchestrator:
                 asst_msg = _make_assistant_msg(clean_content, full_reasoning)
                 self._messages.append(asst_msg)
                 await self._persist_message(asst_msg)
+                # 把结构化成果作为一条「成果卡片」消息落库：
+                # done 事件本身不落库，刷新/切回会话后前端仍可通过这条 card 消息
+                # 重新渲染成果卡片（节目单 / 输出文件等）。
+                # 不加入 _messages——那是喂给 LLM 的历史，成果已由上面的
+                # assistant 文本消息表达，无需重复。
+                result_card_id = f"result_{uuid.uuid4().hex[:8]}"
+                await self._persist_message({
+                    "role": "assistant",
+                    "card_id": result_card_id,
+                    "card_type": "result",
+                    "card_data": final,
+                })
                 await self._emit({"type": "done", "program": final})
                 return
 
@@ -505,6 +517,13 @@ class ConversationOrchestrator:
                 ).scalars().all()
 
             for m in rows:
+                # 跳过纯展示型卡片消息（如成果卡片 result）：它只是给前端渲染
+                # 用的结构化记录，对应的真实 assistant 文本已单独入库。
+                # 若回放给 LLM 会变成 content=None 的空 assistant 消息，
+                # 可能触发 provider 400。
+                if m.card_type == "result":
+                    self._next_seq = max(self._next_seq, m.seq + 1)
+                    continue
                 self._messages.append(_db_row_to_message(m))
                 self._next_seq = max(self._next_seq, m.seq + 1)
             # 加载后清洗：修复 tool_calls / tool 响应的配对。
@@ -544,6 +563,13 @@ class ConversationOrchestrator:
                     if msg.get("tool_calls") else None
                 ),
                 tool_call_id=msg.get("tool_call_id"),
+                # 卡片类消息（交互卡片 / 成果卡片）的结构化数据
+                card_id=msg.get("card_id"),
+                card_type=msg.get("card_type"),
+                card_data_json=(
+                    json.dumps(msg["card_data"], ensure_ascii=False)
+                    if msg.get("card_data") else None
+                ),
             )
             self._next_seq += 1
             async with db_session() as db:

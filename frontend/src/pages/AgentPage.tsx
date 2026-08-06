@@ -18,11 +18,12 @@ import { useAgentStream } from '@/hooks/useAgentStream';
 import { useAgentStreamStore, type DisplayMessage } from '@/stores/agentStreamStore';
 import {
   SongSelectionCard, ProgramConfirmCard, MetadataReviewCard, SimpleConfirmCard,
+  ResultCard,
 } from '@/components/AgentCards';
 import type {
   AgentSession, AgentMessage,
   SongSelectionCardData, ProgramConfirmCardData,
-  MetadataReviewCardData, SimpleConfirmCardData,
+  MetadataReviewCardData, SimpleConfirmCardData, ResultCardData,
 } from '@/types';
 
 const { Sider, Content } = Layout;
@@ -201,10 +202,13 @@ export default function AgentPage() {
   // ── 渲染 ──
 
   const renderCard = (msg: DisplayMessage) => {
-    if (!msg.cardData || !msg.cardId) return null;
+    if (!msg.cardData) return null;
     const disabled = msg.cardResponded || !isWaitingCard;
 
     switch (msg.cardType) {
+      case 'result':
+        // 纯展示型卡片，无需交互，不依赖 cardId
+        return <ResultCard data={msg.cardData as unknown as ResultCardData} />;
       case 'song_selection':
         return (
           <SongSelectionCard

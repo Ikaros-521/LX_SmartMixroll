@@ -162,13 +162,21 @@ export const useAgentStreamStore = create<AgentStreamState>((set) => ({
           return s;
         }
         case 'done': {
+          // 有结构化成果时渲染为成果卡片（result 类型），否则回退到文本提示。
+          // 历史消息里这条卡片由后端持久化（card_type='result'），
+          // 刷新/切回会话时仍可恢复展示。
           const extra: DisplayMessage[] = event.program
             ? [{
-                id: `done-${now}`,
-                role: 'system',
-                content: `✅ 节目单完成：${event.program!.title}`,
+                id: `result-${now}`,
+                role: 'card' as const,
+                cardType: 'result',
+                cardData: event.program as unknown as Record<string, unknown>,
               }]
-            : [];
+            : [{
+                id: `done-${now}`,
+                role: 'system' as const,
+                content: '✅ 已完成',
+              }];
           return {
             isRunning: false,
             isWaitingCard: false,

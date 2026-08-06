@@ -300,6 +300,26 @@ export interface SimpleConfirmCardData {
   detail?: string;
 }
 
+// ── 成果卡片（LLM 输出的 <!--RESULT--> 结构化数据）──
+// 注意：与 VideoProgram 不同，这是 LLM 直接产出的原始结构，
+// program 项里是 no/title/artist/clip_id，无 song_id/status/duration。
+export interface ResultProgramEntry {
+  no?: number;
+  title: string;
+  artist?: string;
+  clip_id?: string | null;
+}
+
+export interface ResultCardData {
+  title: string;
+  description?: string;
+  tags?: string[];
+  cover_prompt?: string;
+  program?: ResultProgramEntry[];
+  mix_project_id?: string | null;
+  output_path?: string | null;
+}
+
 export interface VideoProgramEntry {
   order: number;
   song_id: string;
