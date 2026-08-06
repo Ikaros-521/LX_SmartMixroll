@@ -382,6 +382,88 @@ async def _create_mix_project(
         }
 
 
+async def _generate_publish_info(project_id: str) -> dict[str, Any]:
+    """为混排项目一键生成发布信息（标题/简介/标签）并写回。
+
+    复用 JOB_GENERATE_PUBLISH_INFO 任务：加载项目片段 → 调专用文案 LLM → 落库
+    到 MixProject。幂等：重复调用会用新结果覆盖旧发布信息。
+    """
+    import asyncio
+
+    from app.models.job import JOB_GENERATE_PUBLISH_INFO, Job
+    from app.tasks.task_manager import task_manager
+
+    job_id = await task_manager.submit(
+        JOB_GENERATE_PUBLISH_INFO, {"project_id": project_id},
+    )
+    # 文案 LLM 调用通常 10~30 秒，给 180 秒兜底
+    for _ in range(180 * 2):
+        async with db_session() as s:
+            job = await s.get(Job, job_id)
+            if job and job.status in ("success", "failed", "canceled"):
+                if job.status != "success":
+                    return {
+                        "success": False, "project_id": project_id,
+                        "error": (job.error or "生成发布信息失败")[:500],
+                    }
+                try:
+                    result = json.loads(job.result_json) if job.result_json else {}
+                except json.JSONDecodeError:
+                    result = {}
+                out: dict[str, Any] = {
+                    "success": True,
+                    "project_id": project_id,
+                    "title": result.get("title"),
+                    "description": result.get("description"),
+                    "tags": result.get("tags") or [],
+                }
+                # 文案 LLM 不可用走兜底时带 warning，让 Agent 知道这是降级文案
+                if result.get("warning"):
+                    out["warning"] = result["warning"]
+                return out
+        await asyncio.sleep(0.5)
+    return {"success": False, "project_id": project_id, "error": "生成发布信息超时"}
+
+
+async def _generate_cover(project_id: str) -> dict[str, Any]:
+    """为混排项目一键生成封面图（横屏/竖屏/4:3 三版）并写回。
+
+    复用 JOB_GENERATE_COVER 任务：截取每个片段画面 → Pillow 拼图 → 落库。
+    要求项目已通过 create_mix_project 产出片段（MixItem）。
+    """
+    import asyncio
+
+    from app.models.job import JOB_GENERATE_COVER, Job
+    from app.tasks.task_manager import task_manager
+
+    job_id = await task_manager.submit(
+        JOB_GENERATE_COVER, {"project_id": project_id},
+    )
+    # 封面涉及 ffmpeg 截图 + Pillow 拼图，给 300 秒
+    for _ in range(300 * 2):
+        async with db_session() as s:
+            job = await s.get(Job, job_id)
+            if job and job.status in ("success", "failed", "canceled"):
+                if job.status != "success":
+                    return {
+                        "success": False, "project_id": project_id,
+                        "error": (job.error or "生成封面失败")[:500],
+                    }
+                try:
+                    result = json.loads(job.result_json) if job.result_json else {}
+                except json.JSONDecodeError:
+                    result = {}
+                return {
+                    "success": True,
+                    "project_id": project_id,
+                    "cover_landscape_path": result.get("cover_landscape_path"),
+                    "cover_portrait_path": result.get("cover_portrait_path"),
+                    "cover_ratio_4_3_path": result.get("cover_ratio_4_3_path"),
+                }
+        await asyncio.sleep(0.5)
+    return {"success": False, "project_id": project_id, "error": "生成封面超时"}
+
+
 async def _list_wallpapers(theme: str = "", limit: int = 20) -> dict[str, Any]:
     """列出可用壁纸。"""
     async with db_session() as s:
@@ -598,6 +680,47 @@ def create_tool_registry() -> ToolRegistry:
             "required": ["clip_ids"],
         },
         handler=_create_mix_project,
+    ))
+
+    # --- 发布素材生成（一键生成发布信息 + 封面，为多平台发布做准备）---
+    registry.register(ToolDef(
+        name="generate_publish_info",
+        description=(
+            "为已合成的混排项目一键生成发布信息（视频标题、简介、标签），"
+            "由专门优化过的文案模型生成，质量比自己直接写更高，且自动落库。"
+            "应在 create_mix_project 之后调用。传入 create_mix_project 返回的 project_id。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "混排项目 ID（create_mix_project 返回的 project_id）",
+                },
+            },
+            "required": ["project_id"],
+        },
+        handler=_generate_publish_info,
+    ))
+
+    registry.register(ToolDef(
+        name="generate_cover",
+        description=(
+            "为已合成的混排项目一键生成封面图（横屏1920x1080、竖屏1080x1920、4:3共三版），"
+            "由各片段视频截图自动拼图，自动落库。要求项目已有合成好的片段。"
+            "应在 create_mix_project 之后调用。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "混排项目 ID（create_mix_project 返回的 project_id）",
+                },
+            },
+            "required": ["project_id"],
+        },
+        handler=_generate_cover,
     ))
 
     # --- 资源查询 ---

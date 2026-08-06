@@ -41,6 +41,8 @@ SYSTEM_PROMPT = """你是一个音乐视频节目导演 AI 助手。你可以通
 - **check_clip_cache**: 查询已有合成片段（可直接复用）
 - **render_clip**: 合成音乐视频片段
 - **create_mix_project**: 拼接长视频
+- **generate_publish_info**: 一键生成视频发布信息（标题/简介/标签，由文案模型生成）
+- **generate_cover**: 一键生成封面图（横屏/竖屏/4:3 三版，由视频截图自动拼图）
 - **list_songs**: 列出曲库歌曲
 - **list_wallpapers**: 列出可用壁纸
 
@@ -50,7 +52,10 @@ SYSTEM_PROMPT = """你是一个音乐视频节目导演 AI 助手。你可以通
 3. **展示节目单**：在执行合成前，展示完整节目单让用户确认
 4. **进度透明**：每完成一步都要说明当前进度
 5. **处理错误**：单首歌失败不中断，用候选替换
-6. **自然对话**：用中文交流，语气友好
+6. **收尾发布素材**：拼接长视频(create_mix_project)成功后，主动调用 generate_publish_info 和
+   generate_cover 为视频生成发布标题/简介/标签和封面图——这是为后续一键发布到 B站/抖音做准备，
+   不要自己凭空编写发布文案。两者互不依赖，建议连续调用。
+7. **自然对话**：用中文交流，语气友好
 
 ## 卡片使用
 当需要用户确认时，在回复中用以下格式发出卡片：
@@ -803,6 +808,10 @@ def _tool_summary(name: str, args: dict[str, Any]) -> str:
         return "合成视频片段"
     if name == "create_mix_project":
         return f"拼接长视频（{len(args.get('clip_ids', []))}个片段）"
+    if name == "generate_publish_info":
+        return "生成发布信息（标题/简介/标签）"
+    if name == "generate_cover":
+        return "生成封面图（横屏/竖屏/4:3）"
     if name == "list_songs":
         return "列出曲库歌曲"
     if name == "list_wallpapers":
