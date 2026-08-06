@@ -9,6 +9,7 @@ import PipelinesPage from '@/pages/PipelinesPage';
 import JobsPage from '@/pages/JobsPage';
 import DashboardPage from '@/pages/DashboardPage';
 import AgentPage from '@/pages/AgentPage';
+import PublishPage from '@/pages/PublishPage';
 import { useJobStream } from '@/hooks/useJobStream';
 import { useAgentStream } from '@/hooks/useAgentStream';
 
@@ -29,6 +30,7 @@ export default function App() {
         <Route path="mix" element={<MixPage />} />
         <Route path="pipelines" element={<PipelinesPage />} />
         <Route path="agent" element={<AgentPage />} />
+        <Route path="publish" element={<PublishPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

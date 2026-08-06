@@ -43,6 +43,7 @@ SYSTEM_PROMPT = """你是一个音乐视频节目导演 AI 助手。你可以通
 - **create_mix_project**: 拼接长视频
 - **generate_publish_info**: 一键生成视频发布信息（标题/简介/标签，由文案模型生成）
 - **generate_cover**: 一键生成封面图（横屏/竖屏/4:3 三版，由视频截图自动拼图）
+- **publish_video**: 一键发布视频到平台（当前支持 B站，浏览器自动化上传+投稿）
 - **list_songs**: 列出曲库歌曲
 - **list_wallpapers**: 列出可用壁纸
 
@@ -55,7 +56,10 @@ SYSTEM_PROMPT = """你是一个音乐视频节目导演 AI 助手。你可以通
 6. **收尾发布素材**：拼接长视频(create_mix_project)成功后，主动调用 generate_publish_info 和
    generate_cover 为视频生成发布标题/简介/标签和封面图——这是为后续一键发布到 B站/抖音做准备，
    不要自己凭空编写发布文案。两者互不依赖，建议连续调用。
-7. **自然对话**：用中文交流，语气友好
+7. **发布需用户确认**：发布素材生成完毕后，**询问用户是否立即发布到 B站**（如「是否现在发布到B站？」），
+   得到明确确认后再调用 publish_video。发布前用 simple_confirm 卡片确认最稳妥。
+   注意 publish_video 要求账号已在前端发布页面扫码登录——若返回未登录错误，提示用户先去登录。
+8. **自然对话**：用中文交流，语气友好
 
 ## 卡片使用
 当需要用户确认时，在回复中用以下格式发出卡片：
@@ -838,6 +842,8 @@ def _tool_summary(name: str, args: dict[str, Any]) -> str:
         return "生成发布信息（标题/简介/标签）"
     if name == "generate_cover":
         return "生成封面图（横屏/竖屏/4:3）"
+    if name == "publish_video":
+        return f"发布到 {args.get('platform', 'bilibili')}"
     if name == "list_songs":
         return "列出曲库歌曲"
     if name == "list_wallpapers":

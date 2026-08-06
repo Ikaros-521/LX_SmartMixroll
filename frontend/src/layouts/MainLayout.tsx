@@ -10,6 +10,7 @@ import {
   ThunderboltOutlined,
   CloudSyncOutlined,
   RobotOutlined,
+  CloudUploadOutlined,
 } from '@ant-design/icons';
 import { JobIndicator } from '@/components/JobIndicator';
 
@@ -51,6 +52,11 @@ const menuItems = [
     key: '/agent',
     icon: <RobotOutlined />,
     label: <Link to="/agent">AI导演</Link>,
+  },
+  {
+    key: '/publish',
+    icon: <CloudUploadOutlined />,
+    label: <Link to="/publish">发布</Link>,
   },
   {
     key: '/jobs',

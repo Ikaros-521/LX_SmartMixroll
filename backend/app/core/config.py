@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     PEXELS_API_KEY: Optional[str] = None
     PIXABAY_API_KEY: Optional[str] = None
 
+    # ---- 视频发布（浏览器自动化）----
+    # 发布浏览器的代理地址。留空=自动探测系统代理；填 none/off=直连；填地址=强制用该地址。
+    # 用于本机开了 VPN/代理时，让自动化浏览器也能加载目标站（如 B站 s1.hdslb.com）的静态资源。
+    PUBLISH_BROWSER_PROXY: Optional[str] = None
+    # 发布任务默认是否无头（true=后台无界面，false=显示浏览器窗口便于排查）
+    PUBLISH_HEADLESS: bool = True
+
     # ---- 渲染默认参数 ----
     DEFAULT_VIDEO_BITRATE: str = "4500k"
     DEFAULT_PRESET: str = "medium"

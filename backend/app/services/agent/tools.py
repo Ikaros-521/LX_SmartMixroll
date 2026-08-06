@@ -464,6 +464,79 @@ async def _generate_cover(project_id: str) -> dict[str, Any]:
     return {"success": False, "project_id": project_id, "error": "生成封面超时"}
 
 
+async def _publish_video(
+    project_id: str,
+    platform: str = "bilibili",
+    account: str = "main",
+    headless: bool = True,
+) -> dict[str, Any]:
+    """一键发布混排视频到视频平台（当前支持 bilibili）。
+
+    前置：项目已通过 create_mix_project 合成视频；建议已通过 generate_publish_info
+    和 generate_cover 生成发布素材（否则会用项目名兜底）。
+    发布账号必须已在 /api/v1/publish/accounts/{platform}/login 登录过。
+
+    通过浏览器自动化上传视频：填标题/描述/标签 → 上传封面 → 点投稿 → 等待成功。
+    会拉起独立子进程执行（崩溃隔离），进度经 task 转发。
+    """
+    import asyncio
+
+    from app.models.job import JOB_PUBLISH, Job
+    from app.services.publish.browser._cookie import has_account
+    from app.services.publish.browser.types import is_implemented_platform
+    from app.tasks.task_manager import task_manager
+
+    # 前置校验：平台已实现 + 账号已登录
+    if not is_implemented_platform(platform):
+        return {
+            "success": False, "project_id": project_id,
+            "error": f"平台 {platform} 暂未实现发布功能（当前仅支持 bilibili）",
+        }
+    if not has_account(platform, account):
+        return {
+            "success": False, "project_id": project_id,
+            "error": f"{platform} 账号 {account} 未登录，请先在前端发布页面扫码登录",
+        }
+
+    job_id = await task_manager.submit(
+        JOB_PUBLISH,
+        {
+            "project_id": project_id,
+            "platform": platform,
+            "account": account,
+            "headless": headless,
+        },
+    )
+    # 发布涉及视频上传 + 转码等待，耗时较长，给 900 秒兜底
+    for _ in range(900 * 2):
+        async with db_session() as s:
+            job = await s.get(Job, job_id)
+            if job and job.status in ("success", "failed", "canceled"):
+                if job.status != "success":
+                    return {
+                        "success": False, "project_id": project_id,
+                        "job_id": job_id,
+                        "error": (job.error or "发布失败")[:500],
+                    }
+                try:
+                    result = json.loads(job.result_json) if job.result_json else {}
+                except json.JSONDecodeError:
+                    result = {}
+                return {
+                    "success": bool(result.get("success")),
+                    "project_id": project_id,
+                    "job_id": job_id,
+                    "publish_task_id": result.get("publish_task_id"),
+                    "platform": platform,
+                    "account": account,
+                    "status": result.get("status"),
+                    "message": result.get("message", ""),
+                    "url": result.get("url"),
+                }
+        await asyncio.sleep(0.5)
+    return {"success": False, "project_id": project_id, "job_id": job_id, "error": "发布超时"}
+
+
 async def _list_wallpapers(theme: str = "", limit: int = 20) -> dict[str, Any]:
     """列出可用壁纸。"""
     async with db_session() as s:
@@ -479,7 +552,6 @@ async def _list_wallpapers(theme: str = "", limit: int = 20) -> dict[str, Any]:
             for r in rows
         ]
         return {"wallpapers": items, "total": len(items)}
-
 
 async def _get_hot_songs(source: str = "netease", limit: int = 20) -> dict[str, Any]:
     """获取热歌/排行榜歌曲。会按热度排序搜索结果。"""
@@ -721,6 +793,41 @@ def create_tool_registry() -> ToolRegistry:
             "required": ["project_id"],
         },
         handler=_generate_cover,
+    ))
+
+    # --- 一键发布（把生成好的视频+发布素材发布到视频平台）---
+    registry.register(ToolDef(
+        name="publish_video",
+        description=(
+            "一键发布已合成的混排视频到视频平台（当前支持 bilibili 哔哩哔哩）。"
+            "会通过浏览器自动化上传视频，并自动填写标题/描述/标签、上传封面、点击投稿。"
+            "发布素材（标题/简介/标签/封面）自动从项目已生成内容读取。"
+            "前置：项目已 create_mix_project；账号已在前端发布页面扫码登录。"
+            "由于涉及上传+审核，耗时可能 3~10 分钟。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string",
+                    "description": "混排项目 ID（create_mix_project 返回的 project_id）",
+                },
+                "platform": {
+                    "type": "string", "enum": ["bilibili"], "default": "bilibili",
+                    "description": "目标平台",
+                },
+                "account": {
+                    "type": "string", "default": "main",
+                    "description": "账号标识（多账号矩阵时区分），默认 main",
+                },
+                "headless": {
+                    "type": "boolean", "default": True,
+                    "description": "是否无头模式（true=后台，false=显示浏览器窗口便于排查）",
+                },
+            },
+            "required": ["project_id"],
+        },
+        handler=_publish_video,
     ))
 
     # --- 资源查询 ---

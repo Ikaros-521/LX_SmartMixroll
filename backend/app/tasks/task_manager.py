@@ -64,6 +64,10 @@ class TaskManager:
                 limit = settings.MAX_RENDER_CONCURRENCY
             elif "crawl" in job_type:
                 limit = settings.MAX_CRAWL_CONCURRENCY
+            elif "publish" in job_type:
+                # 发布任务会拉起可见/无头浏览器子进程，并发开多个窗口
+                # 既吃资源也容易触发风控，限制为 1（排队串行）
+                limit = 1
             else:
                 limit = 2
             self._semaphores[job_type] = asyncio.Semaphore(limit)
