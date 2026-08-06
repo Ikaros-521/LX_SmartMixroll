@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Button, Input, Layout, List, Space, Spin, Tag, Typography, App, Popconfirm, Empty, Avatar, Modal,
 } from 'antd';
+import ReactMarkdown from 'react-markdown';
 import {
   RobotOutlined, UserOutlined, SendOutlined, PlusOutlined,
   DeleteOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined,
@@ -256,9 +257,11 @@ export default function AgentPage() {
             <div style={{
               maxWidth: '70%', background: '#5b6cff', color: '#fff',
               borderRadius: '12px 12px 4px 12px', padding: '8px 14px',
-              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              wordBreak: 'break-word',
             }}>
-              {msg.content}
+              <div className="chat-markdown user-bubble">
+                <ReactMarkdown>{msg.content || ''}</ReactMarkdown>
+              </div>
             </div>
             <Avatar icon={<UserOutlined />} size={28} style={{ marginLeft: 8, flexShrink: 0 }} />
           </div>
@@ -275,9 +278,11 @@ export default function AgentPage() {
             <div style={{
               maxWidth: '75%', background: '#f5f5f5',
               borderRadius: '12px 12px 12px 4px', padding: '8px 14px',
-              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              wordBreak: 'break-word',
             }}>
-              {msg.content}
+              <div className="chat-markdown">
+                <ReactMarkdown>{msg.content || ''}</ReactMarkdown>
+              </div>
               {msg.isStreaming && <LoadingOutlined style={{ marginLeft: 4, color: '#999' }} />}
             </div>
           </div>

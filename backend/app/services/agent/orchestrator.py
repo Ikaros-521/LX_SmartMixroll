@@ -404,10 +404,15 @@ class ConversationOrchestrator:
                     except json.JSONDecodeError:
                         result_obj = {"raw": result_str}
 
+                    # 成功判定：优先看显式的 success 字段；
+                    # 否则回退到「result 里有没有非空 error」。
+                    # 注意不能简单用 "error" not in result_obj——很多 handler 在
+                    # 成功时也会带 "error": None 这个 key，会导致下载成功却被判失败。
+                    success = _is_tool_success(result_obj)
                     await self._emit({
                         "type": "tool_end",
                         "tool": tool_name,
-                        "success": "error" not in result_obj,
+                        "success": success,
                         "result": result_obj,
                     })
 
@@ -707,6 +712,20 @@ def _strip_card_markers(text: str) -> str:
 def _strip_result_markers(text: str) -> str:
     import re
     return re.sub(r'<!--RESULT-->.*?<!--ENDRESULT-->', '', text, flags=re.DOTALL).strip()
+
+
+def _is_tool_success(result_obj: dict[str, Any]) -> bool:
+    """判断工具调用是否成功。
+
+    多数 handler 返回 {"success": bool, ...}，优先采信它。
+    没有该字段时，回退到「result 里有没有非空 error」——
+    注意 success=True 的返回里常带 "error": None，必须判 None/空串，
+    不能用简单的 ``"error" not in result_obj``，否则会把成功误判成失败。
+    """
+    if "success" in result_obj:
+        return bool(result_obj["success"])
+    err = result_obj.get("error")
+    return not err  # None / "" / 0 / False 都视为无错误
 
 
 def _tool_summary(name: str, args: dict[str, Any]) -> str:
