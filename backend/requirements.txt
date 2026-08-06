@@ -23,3 +23,6 @@ numpy==2.2.6
 yt-dlp==2024.12.13
 # 图像处理（封面拼图 + 文字绘制）
 Pillow>=10.0.0
+# 视频发布：浏览器自动化（patchright 是 Playwright 反检测分支，用于模拟登录+上传到 B站等平台）
+# 装好后还需执行 `patchright install chromium` 下载浏览器内核（本地有 Chrome/Edge 时可跳过）
+patchright>=1.49.0

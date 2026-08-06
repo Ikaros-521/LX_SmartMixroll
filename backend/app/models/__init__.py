@@ -9,6 +9,7 @@ from app.models.job import (
     JOB_GENERATE_COVER,
     JOB_GENERATE_PUBLISH_INFO,
     JOB_PIPELINE,
+    JOB_PUBLISH,
     JOB_RENDER_CLIP,
     JOB_RENDER_MIX,
     STATUS_CANCELED,
@@ -21,6 +22,7 @@ from app.models.job import (
 )
 from app.models.mix import MixItem, MixProject
 from app.models.pipeline import Pipeline
+from app.models.publish import PublishAccount, PublishTask
 from app.models.song import Song
 from app.models.template import Template
 from app.models.wallpaper import Wallpaper
@@ -35,6 +37,8 @@ __all__ = [
     "Clip",
     "MixProject",
     "MixItem",
+    "PublishAccount",
+    "PublishTask",
     "Pipeline",
     "Job",
     "JOB_AGENT",
@@ -46,6 +50,7 @@ __all__ = [
     "JOB_RENDER_CLIP",
     "JOB_RENDER_MIX",
     "JOB_PIPELINE",
+    "JOB_PUBLISH",
     "STATUS_PENDING",
     "STATUS_RUNNING",
     "STATUS_SUCCESS",

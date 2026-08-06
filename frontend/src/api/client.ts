@@ -26,6 +26,7 @@ export const JOB_TYPE_LABEL: Record<string, string> = {
   agent: 'AI导演',
   generate_publish_info: '生成发布信息',
   generate_cover: '生成封面',
+  publish: '视频发布',
 };
 
 export const STATUS_LABEL: Record<string, string> = {

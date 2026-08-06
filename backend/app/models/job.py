@@ -25,6 +25,7 @@ JOB_PIPELINE = "pipeline"
 JOB_AGENT = "agent"
 JOB_GENERATE_PUBLISH_INFO = "generate_publish_info"
 JOB_GENERATE_COVER = "generate_cover"
+JOB_PUBLISH = "publish"
 
 # 状态
 STATUS_PENDING = "pending"

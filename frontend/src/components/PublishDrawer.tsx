@@ -3,6 +3,7 @@ import {
   Button,
   Drawer,
   Input,
+  Select,
   Space,
   Tag,
   Typography,
@@ -11,6 +12,7 @@ import {
   Spin,
   Empty,
   Progress,
+  Alert,
 } from 'antd';
 import {
   DownloadOutlined,
@@ -18,10 +20,13 @@ import {
   ThunderboltOutlined,
   PictureOutlined,
   SaveOutlined,
+  CloudUploadOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi } from '@/api/mix';
 import { publishApi } from '@/api/publish';
+import { biliPublishApi } from '@/api/biliPublish';
+import type { PublishAccount } from '@/api/biliPublish';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { MixProject } from '@/types';
 
@@ -137,6 +142,52 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
   const portraitUrl = mediaUrl(project?.cover_portrait_path);
   const ratio43Url = mediaUrl(project?.cover_ratio_4_3_path);
 
+  // ── 发布到 B站 ──
+  // 拉取已登录的 bilibili 账号（供选择发到哪个账号）
+  const { data: biliAccounts = [] } = useQuery({
+    queryKey: ['publish', 'accounts', 'bilibili'],
+    queryFn: () => biliPublishApi.listAccounts('bilibili'),
+    enabled: !!projectId,
+  });
+  const [publishJobId, setPublishJobId] = useState<string | null>(null);
+  const [selectedAccount, setSelectedAccount] = useState<string>('main');
+
+  // 默认选第一个有效账号
+  useEffect(() => {
+    const valid = biliAccounts.find((a) => a.login_status === 'logged_in');
+    if (valid && !biliAccounts.some((a) => a.account === selectedAccount)) {
+      setSelectedAccount(valid.account);
+    }
+  }, [biliAccounts, selectedAccount]);
+
+  const publishJob = publishJobId ? jobs[publishJobId] : undefined;
+  useEffect(() => {
+    if (publishJob && (publishJob.status === 'success' || publishJob.status === 'failed')) {
+      if (publishJob.status === 'success') {
+        message.success('已发布到 B站');
+      } else {
+        message.error('发布失败，请查看任务日志');
+      }
+      setPublishJobId(null);
+    }
+  }, [publishJob?.status]);
+
+  const publishMut = useMutation({
+    mutationFn: () => biliPublishApi.createTask({
+      project_id: project!.id,
+      items: [{ platform: 'bilibili', account: selectedAccount }],
+    }),
+    onSuccess: (res) => {
+      setPublishJobId(res.job_id);
+      message.loading({ content: '正在发布到 B站…', key: 'publish', duration: 1 });
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const publishBusy = !!publishJobId && publishJob?.status !== 'success' && publishJob?.status !== 'failed';
+  const hasVideo = !!project?.output_path;
+  const validBiliAccounts = biliAccounts.filter((a) => a.login_status === 'logged_in');
+
   return (
     <Drawer
       title="视频发布信息"
@@ -243,6 +294,71 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
               )}
             </Space>
           )}
+
+          {/* 发布到 B站 */}
+          <div style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid #f0f0f0' }}>
+            <Typography.Text strong>🚀 发布到 B站</Typography.Text>
+
+            {!hasVideo && (
+              <Alert
+                type="info" showIcon banner
+                style={{ marginTop: 8 }}
+                message="项目尚未合成视频，无法发布"
+                description="请先在「混排」页面生成视频"
+              />
+            )}
+
+            {hasVideo && validBiliAccounts.length === 0 && (
+              <Alert
+                type="warning" showIcon banner
+                style={{ marginTop: 8 }}
+                message="未检测到已登录的 B站账号"
+                description={
+                  <>
+                    请先到「发布」页面扫码登录 B站账号。
+                  </>
+                }
+              />
+            )}
+
+            {hasVideo && validBiliAccounts.length > 0 && (
+              <>
+                <div style={{ marginTop: 8, marginBottom: 8 }}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>发布账号</Typography.Text>
+                  <Select
+                    value={selectedAccount}
+                    onChange={setSelectedAccount}
+                    style={{ width: '100%', marginTop: 2 }}
+                    options={validBiliAccounts.map((a) => ({
+                      value: a.account,
+                      label: a.display_name ? `${a.account}（${a.display_name}）` : a.account,
+                    }))}
+                  />
+                </div>
+                <Button
+                  type="primary"
+                  icon={<CloudUploadOutlined />}
+                  loading={publishMut.isPending || publishBusy}
+                  onClick={() => publishMut.mutate()}
+                  block
+                >
+                  {publishBusy ? '发布中…' : '立即发布到 B站'}
+                </Button>
+                {publishBusy && publishJob && (
+                  <Progress
+                    percent={Math.round((publishJob.progress ?? 0) * 100)}
+                    size="small" status="active"
+                    style={{ marginTop: 8 }}
+                    format={() => publishJob.message ?? `${Math.round((publishJob.progress ?? 0) * 100)}%`}
+                  />
+                )}
+                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
+                  发布会自动上传视频、填写标题/简介/标签、上传封面并投稿。
+                  涉及上传与审核，预计耗时 3~10 分钟。
+                </Typography.Text>
+              </>
+            )}
+          </div>
         </div>
       )}
     </Drawer>
