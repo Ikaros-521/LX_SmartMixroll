@@ -37,3 +37,4 @@ frontend/.vite/
 # 日志
 *.log
 .omo/
+backend/data/cookies/
