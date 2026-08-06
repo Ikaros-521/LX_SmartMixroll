@@ -123,7 +123,10 @@ class ConversationOrchestrator:
         self._current_card_id: str | None = None
 
         # 取消标志
-        self._cancelled = False
+        self._cancelled: bool = False
+        # 致命错误标志：_react_loop 内 LLM 调用彻底失败后置位，
+        # _run_loop 检测到此标志后退出，避免继续阻塞在 msg_in.get()。
+        self._failed: bool = False
         # 后台 task 引用
         self._task: asyncio.Task | None = None
 
@@ -157,6 +160,7 @@ class ConversationOrchestrator:
             await self._load_messages()
             self._messages_loaded = True
         self._cancelled = False
+        self._failed = False
         _active_orchestrators[self.session_id] = self
         self._task = asyncio.create_task(self._run_loop())
         logger.info(
@@ -193,6 +197,22 @@ class ConversationOrchestrator:
         remove_orchestrator(self.session_id)
         logger.info("[orchestrator %s] 已取消", self.session_id)
 
+    async def _fail(self, reason: str) -> None:
+        """致命错误终止：LLM 调用彻底失败后调用。
+
+        与 recoverable 的「放弃本轮、等待用户重发」不同：这里历史本身违规
+        （如 provider 不接受 role=tool），重发消息也救不回来——必须终止会话，
+        emit error 让前端停止转圈、显示明确失败，并把会话状态落库为 error，
+        用户在「已停止」的状态下基于已有对话修正（删除重做 / 换 provider）。
+        """
+        self._failed = True
+        await self._emit({
+            "type": "error",
+            "error": f"LLM 调用失败，已停止：{reason}",
+            "recoverable": False,
+        })
+        await self._set_session_status("error", error=reason[:1000])
+
     async def send_message(self, content: str) -> None:
         """发送用户消息到队列。"""
         await self.msg_in.put({"role": "user", "content": content})
@@ -218,6 +238,11 @@ class ConversationOrchestrator:
                 # 驱动 ReAct 循环
                 await self._react_loop()
 
+                # _react_loop 内发生致命错误（如 LLM 协议违规）已通过 _fail 终止：
+                # 退出主循环，避免继续阻塞在 msg_in.get() 让前端永远显示「运行中」。
+                if self._failed:
+                    break
+
                 # 检查是否需要等待卡片
                 if self._current_card_id:
                     await self._emit({"type": "status", "status": "waiting_card"})
@@ -242,6 +267,8 @@ class ConversationOrchestrator:
                     await self._persist_message(card_user_msg)
                     # 继续 ReAct 循环
                     await self._react_loop()
+                    if self._failed:
+                        break
 
         except asyncio.CancelledError:
             await self._emit({"type": "cancelled"})
@@ -310,19 +337,25 @@ class ConversationOrchestrator:
                     logger.warning(
                         "LLM 流式调用失败 (attempt %d/3): %s", attempt, e
                     )
+                    # 4xx 是确定性错误（请求格式/历史违反 provider 协议，如
+                    # GLM 不接受 role=tool），重试必然失败，立即放弃重试。
+                    if _is_fatal_llm_error(e):
+                        logger.warning(
+                            "LLM 返回确定性错误（4xx），跳过剩余重试，将终止本轮"
+                        )
+                        break
                     if attempt < 3:
                         await asyncio.sleep(1.0 * attempt)  # 退避
 
             if llm_failed:
+                # 失败后必须真正终止 orchestrator：
+                # 之前的实现只是 return 放弃本轮 ReAct，但 _run_loop 会继续
+                # 阻塞在 msg_in.get()，is_running 仍为 True，前端永远显示「运行中」。
+                # 对于确定性错误（历史消息违反 provider 协议），重发消息也救不回来，
+                # 因为违规的历史仍在；必须终止会话，让用户看到明确失败并有机会修正。
                 logger.error("LLM 流式调用最终失败: %s", last_err)
-                await self._emit({
-                    "type": "error",
-                    "error": f"LLM 调用失败: {last_err}",
-                    "recoverable": True,  # 会话仍可继续，用户可重发消息
-                })
-                # recoverable 错误不结束整个循环，只是放弃本轮 ReAct，
-                # 等待用户重新发消息触发下一轮（_messages 历史保留）
-                return
+                await self._fail(str(last_err))
+                return  # 跳出 _react_loop；_fail 已触发 _run_loop 结束
 
             await self._emit({"type": "thinking_done"})
 
@@ -726,6 +759,33 @@ def _is_tool_success(result_obj: dict[str, Any]) -> bool:
         return bool(result_obj["success"])
     err = result_obj.get("error")
     return not err  # None / "" / 0 / False 都视为无错误
+
+
+def _is_fatal_llm_error(err: BaseException) -> bool:
+    """判断 LLM 错误是否为「确定性」错误——重试必然失败，应立即放弃。
+
+    主要识别 HTTP 4xx：这类错误源于请求本身违反 provider 协议（如
+    GLM 智谱不接受 role=tool 消息、reasoning_content 缺失、上下文超长等），
+    不改历史/请求体就重试多少次都是同样的 400。
+
+    5xx / 网络超时 / 连接重置等属于瞬时错误，仍可重试。
+    """
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - httpx 是硬依赖
+        return False
+    # httpx.HTTPStatusError 在 llm_client 里被包成「HTTP {code}: {body}」字符串再抛出，
+    # 这里直接看异常消息里的状态码前缀更稳健（不依赖异常类型保留）。
+    msg = str(err)
+    if isinstance(err, httpx.HTTPStatusError):
+        code = err.response.status_code
+        return 400 <= code < 500
+    # 兜底：字符串里匹配 "HTTP 4xx:"
+    if msg.startswith("HTTP 4") and ":" in msg:
+        prefix = msg[5:8]  # 取 "4xx" 三位
+        if prefix.isdigit() and 400 <= int(prefix) < 500:
+            return True
+    return False
 
 
 def _tool_summary(name: str, args: dict[str, Any]) -> str:
