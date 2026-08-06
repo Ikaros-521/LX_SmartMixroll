@@ -3,6 +3,10 @@ import {
   Button, Input, Layout, List, Space, Spin, Tag, Typography, App, Popconfirm, Empty, Avatar, Modal,
 } from 'antd';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+
+// GFM 插件：启用表格、删除线、任务列表、自动链接等扩展语法
+const REMARK_PLUGINS = [remarkGfm];
 import {
   RobotOutlined, UserOutlined, SendOutlined, PlusOutlined,
   DeleteOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined,
@@ -260,7 +264,7 @@ export default function AgentPage() {
               wordBreak: 'break-word',
             }}>
               <div className="chat-markdown user-bubble">
-                <ReactMarkdown>{msg.content || ''}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{msg.content || ''}</ReactMarkdown>
               </div>
             </div>
             <Avatar icon={<UserOutlined />} size={28} style={{ marginLeft: 8, flexShrink: 0 }} />
@@ -281,7 +285,7 @@ export default function AgentPage() {
               wordBreak: 'break-word',
             }}>
               <div className="chat-markdown">
-                <ReactMarkdown>{msg.content || ''}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{msg.content || ''}</ReactMarkdown>
               </div>
               {msg.isStreaming && <LoadingOutlined style={{ marginLeft: 4, color: '#999' }} />}
             </div>

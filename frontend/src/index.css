@@ -99,6 +99,36 @@ body {
   border-left: 3px solid rgba(0, 0, 0, 0.15);
   color: inherit;
 }
+/* 表格：窄气泡内横向溢出可滚动，避免撑破布局 */
+.chat-markdown table {
+  border-collapse: collapse;
+  max-width: 100%;
+  margin: 0 0 8px;
+  font-size: 13px;
+  display: block;
+  overflow-x: auto;
+}
+.chat-markdown thead {
+  background: rgba(0, 0, 0, 0.04);
+}
+.chat-markdown th,
+.chat-markdown td {
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  /* 让 display:block 的 table 仍保持单元格形态 */
+  display: table-cell;
+  white-space: normal;
+  word-break: break-word;
+}
+.chat-markdown th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chat-markdown tbody tr:nth-child(even) {
+  background: rgba(0, 0, 0, 0.02);
+}
 /* 用户气泡（深底白字）里的链接/代码颜色微调 */
 .chat-markdown.user-bubble a {
   color: #fff;
