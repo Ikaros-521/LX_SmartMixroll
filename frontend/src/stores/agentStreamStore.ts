@@ -104,9 +104,18 @@ export const useAgentStreamStore = create<AgentStreamState>((set) => ({
           return { messages: updated };
         }
         case 'message': {
+          // 去重：纯文本回复在后端已通过 thinking_start/thinking/thinking_done
+          // 流式渲染过（store 里已存在一条内容相同的 assistant 消息）。
+          // 这里若再追加，会导致同一回复在界面上显示两遍。
+          // 仅当「最后一条 assistant 消息内容与本次 text 不一致」时才追加。
+          const text = event.text || '';
+          const last = s.messages[s.messages.length - 1];
+          if (last && last.role === 'assistant' && (last.content || '') === text && text) {
+            return s; // 已由流式 thinking 渲染，跳过
+          }
           return {
             messages: [...s.messages, {
-              id: `msg-${now}`, role: 'assistant', content: event.text || '',
+              id: `msg-${now}`, role: 'assistant', content: text,
             }],
           };
         }

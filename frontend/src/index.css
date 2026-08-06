@@ -32,3 +32,77 @@ body {
   font-size: 12px;
   margin-bottom: 12px;
 }
+
+/* ── Agent 对话气泡内 Markdown 渲染 ── */
+.chat-markdown {
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.chat-markdown > *:first-child {
+  margin-top: 0;
+}
+.chat-markdown > *:last-child {
+  margin-bottom: 0;
+}
+.chat-markdown p {
+  margin: 0 0 8px;
+}
+.chat-markdown ul,
+.chat-markdown ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+.chat-markdown li {
+  margin: 2px 0;
+}
+.chat-markdown code {
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+.chat-markdown pre {
+  background: rgba(0, 0, 0, 0.06);
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+.chat-markdown pre code {
+  background: transparent;
+  padding: 0;
+}
+.chat-markdown strong {
+  font-weight: 600;
+}
+.chat-markdown a {
+  color: inherit;
+  text-decoration: underline;
+}
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3,
+.chat-markdown h4 {
+  margin: 12px 0 6px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.chat-markdown h1 { font-size: 18px; }
+.chat-markdown h2 { font-size: 16px; }
+.chat-markdown h3 { font-size: 15px; }
+.chat-markdown h4 { font-size: 14px; }
+.chat-markdown blockquote {
+  margin: 0 0 8px;
+  padding: 2px 12px;
+  border-left: 3px solid rgba(0, 0, 0, 0.15);
+  color: inherit;
+}
+/* 用户气泡（深底白字）里的链接/代码颜色微调 */
+.chat-markdown.user-bubble a {
+  color: #fff;
+}
+.chat-markdown.user-bubble code {
+  background: rgba(255, 255, 255, 0.2);
+}
