@@ -318,6 +318,11 @@ class ConversationOrchestrator:
                     #    by tool messages responding to each 'tool_call_id'."
                     # 每轮发送前都清洗一次（成本极低），保证协议配对完整。
                     send_messages = _sanitize_messages_for_llm(self._messages)
+
+                    # 上下文压缩：长对话历史 token 爆炸会导致 provider 拒绝
+                    # （429 / 超长）。压缩只作用于发送副本，不改 _messages 本体。
+                    send_messages = await self._maybe_compact(send_messages)
+
                     async for chunk in self.llm.chat_stream(
                         send_messages, tools=tools_openai, temperature=0.3,
                     ):
@@ -355,13 +360,18 @@ class ConversationOrchestrator:
                     )
                     # 4xx 是确定性错误（请求格式/历史违反 provider 协议，如
                     # GLM 不接受 role=tool），重试必然失败，立即放弃重试。
+                    # 注意：429（限流）不算 fatal，仍可重试退避。
                     if _is_fatal_llm_error(e):
                         logger.warning(
                             "LLM 返回确定性错误（4xx），跳过剩余重试，将终止本轮"
                         )
                         break
                     if attempt < 3:
-                        await asyncio.sleep(1.0 * attempt)  # 退避
+                        # 429 限流用更长的退避（给 provider 喘息时间）；
+                        # 其它瞬时错误用线性退避
+                        delay = _retry_delay(e, attempt)
+                        logger.info("将在 %.1fs 后重试", delay)
+                        await asyncio.sleep(delay)
 
             if llm_failed:
                 # 失败后必须真正终止 orchestrator：
@@ -496,6 +506,95 @@ class ConversationOrchestrator:
             return  # 等待下一条用户消息
 
     # ── 内部 ──
+
+    async def _maybe_compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """发送前做上下文压缩。超阈值时两阶段压缩，否则原样返回。
+
+        返回的总是可安全发给 LLM 的消息列表（已清洗 + 可能已压缩）。
+        不修改入参 messages。
+        """
+        from app.core.config import settings
+        from app.services.agent.context import (
+            compact_messages, estimate_tokens, replace_early_with_summary,
+        )
+
+        max_tokens = settings.AGENT_CONTEXT_MAX_TOKENS
+        est = estimate_tokens(messages)
+        if est <= max_tokens:
+            return messages
+
+        logger.info(
+            "[orchestrator %s] 历史超阈值（%d > %d tokens），启动压缩",
+            self.session_id, est, max_tokens,
+        )
+        # 阶段一：折叠 tool 返回；阶段二判断是否需要 LLM 摘要
+        folded, early = compact_messages(
+            messages,
+            max_tokens=max_tokens,
+            keep_recent=settings.AGENT_CONTEXT_KEEP_RECENT,
+            tool_fold_chars=settings.AGENT_CONTEXT_TOOL_FOLD,
+        )
+        folded_tokens = estimate_tokens(folded)
+
+        if early and folded_tokens > max_tokens:
+            # 阶段二：LLM 摘要早期对话
+            summary = await self._summarize_history(early)
+            if summary:
+                compacted = replace_early_with_summary(
+                    folded, settings.AGENT_CONTEXT_KEEP_RECENT, summary,
+                )
+                after = estimate_tokens(compacted)
+                logger.info(
+                    "[orchestrator %s] 压缩完成：%d → %d tokens（LLM 摘要 %d 条）",
+                    self.session_id, est, after, len(early),
+                )
+                await self._emit({"type": "status", "status": "context_compacted"})
+                return compacted
+            # 摘要失败，降级为只用阶段一
+            logger.warning("[orchestrator %s] LLM 摘要失败，仅用阶段一折叠", self.session_id)
+
+        after = estimate_tokens(folded)
+        logger.info(
+            "[orchestrator %s] 压缩完成：%d → %d tokens（仅折叠 tool 返回）",
+            self.session_id, est, after,
+        )
+        if after < est:
+            await self._emit({"type": "status", "status": "context_compacted"})
+        return folded
+
+    async def _summarize_history(self, early_messages: list[dict[str, Any]]) -> str | None:
+        """调 LLM 把早期对话摘要成一段文字。失败返回 None。
+
+        用 chat_simple（非流式、无工具），快速生成。失败只记日志不抛——
+        压缩是优化手段，摘要失败可降级为只用阶段一的折叠结果。
+        """
+        import json as _json
+
+        # 把早期消息拼成纯文本喂给摘要模型
+        lines: list[str] = []
+        for m in early_messages:
+            role = m.get("role", "?")
+            content = m.get("content") or ""
+            # 折叠掉超长内容，控制摘要输入体积
+            if len(content) > 500:
+                content = content[:500] + "…"
+            lines.append(f"[{role}] {content}")
+        history_text = "\n".join(lines)
+
+        prompt = (
+            "你是对话压缩助手。下面是 AI 视频导演与用户的较早对话片段。"
+            "请用中文压缩成一段 200 字以内的摘要，保留：用户的核心意图和需求、"
+            "已经做了哪些关键操作（下载/合成/生成了什么）、已确定的偏好（宽高比/转场/选歌等）、"
+            "尚未完成的待办。不要罗列细节，只保留对后续对话有用的关键信息。"
+        )
+        try:
+            summary = await self.llm.chat_simple(
+                prompt, history_text, temperature=0.3, max_tokens=512,
+            )
+            return summary.strip() or None
+        except Exception as e:
+            logger.warning("[orchestrator %s] 生成历史摘要失败: %s", self.session_id, e)
+            return None
 
     async def _emit(self, event: dict[str, Any]) -> None:
         """推送 SSE 事件到输出队列。"""
@@ -806,9 +905,12 @@ def _is_tool_success(result_obj: dict[str, Any]) -> bool:
 def _is_fatal_llm_error(err: BaseException) -> bool:
     """判断 LLM 错误是否为「确定性」错误——重试必然失败，应立即放弃。
 
-    主要识别 HTTP 4xx：这类错误源于请求本身违反 provider 协议（如
-    GLM 智谱不接受 role=tool 消息、reasoning_content 缺失、上下文超长等），
+    主要识别 HTTP 4xx（排除 429）：这类错误源于请求本身违反 provider 协议
+    （如 GLM 智谱不接受 role=tool 消息、reasoning_content 缺失、上下文超长等），
     不改历史/请求体就重试多少次都是同样的 400。
+
+    429（限流）虽然也是 4xx，但它是临时性的——等待后重试通常能恢复，
+    因此不算 fatal，应走正常的重试退避路径。
 
     5xx / 网络超时 / 连接重置等属于瞬时错误，仍可重试。
     """
@@ -819,15 +921,43 @@ def _is_fatal_llm_error(err: BaseException) -> bool:
     # httpx.HTTPStatusError 在 llm_client 里被包成「HTTP {code}: {body}」字符串再抛出，
     # 这里直接看异常消息里的状态码前缀更稳健（不依赖异常类型保留）。
     msg = str(err)
+    code: int | None = None
     if isinstance(err, httpx.HTTPStatusError):
         code = err.response.status_code
-        return 400 <= code < 500
-    # 兜底：字符串里匹配 "HTTP 4xx:"
-    if msg.startswith("HTTP 4") and ":" in msg:
-        prefix = msg[5:8]  # 取 "4xx" 三位
-        if prefix.isdigit() and 400 <= int(prefix) < 500:
-            return True
-    return False
+    else:
+        # 兜底：字符串里匹配 "HTTP 4xx:"
+        if msg.startswith("HTTP 4") and ":" in msg:
+            prefix = msg[5:8]  # 取 "4xx" 三位
+            if prefix.isdigit():
+                code = int(prefix)
+    if code is None:
+        return False
+    # 4xx 但排除 429（限流可恢复）
+    return 400 <= code < 500 and code != 429
+
+
+def _is_rate_limited(err: BaseException) -> bool:
+    """判断是否为 429 限流。"""
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover
+        return False
+    if isinstance(err, httpx.HTTPStatusError):
+        return err.response.status_code == 429
+    msg = str(err)
+    return msg.startswith("HTTP 429")
+
+
+def _retry_delay(err: BaseException, attempt: int) -> float:
+    """计算重试退避时长（秒）。
+
+    429 限流：指数退避（5s / 15s / 30s），给 provider 充分喘息时间；
+    其它瞬时错误：线性退避（1s / 2s）。
+    退避上限 30s，避免单次重试等太久。
+    """
+    if _is_rate_limited(err):
+        return min(30.0, 5.0 * (2 ** (attempt - 1)))  # 5, 15, 30...
+    return float(attempt)
 
 
 def _tool_summary(name: str, args: dict[str, Any]) -> str:
