@@ -100,6 +100,14 @@ class Settings(BaseSettings):
     # Agent 是否自动执行（跳过方案确认）
     AGENT_AUTO_EXECUTE: bool = False
 
+    # ---- Agent 上下文自动压缩 ----
+    # 历史超过此 token 估算值时触发压缩（默认按 32k 窗口的 75%）
+    AGENT_CONTEXT_MAX_TOKENS: int = 24000
+    # 压缩时保留最近多少条消息原样（不动）
+    AGENT_CONTEXT_KEEP_RECENT: int = 10
+    # tool 返回超过此字符数才折叠（默认 20，几乎全折；调大可保留更多细节）
+    AGENT_CONTEXT_TOOL_FOLD: int = 20
+
     # ---- 便捷派生属性 ----
     @property
     def db_url(self) -> str:
