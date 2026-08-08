@@ -311,8 +311,15 @@ class ConversationOrchestrator:
                 full_reasoning = ""
                 tool_calls_acc = {}
                 try:
+                    # 发送前清洗历史：会话运行中工具调用被取消/异常打断，
+                    # 可能留下「assistant 带 tool_calls 但缺 tool 响应」的残缺
+                    # 历史，直接发给 provider 会被 400 拒绝：
+                    #   "An assistant message with 'tool_calls' must be followed
+                    #    by tool messages responding to each 'tool_call_id'."
+                    # 每轮发送前都清洗一次（成本极低），保证协议配对完整。
+                    send_messages = _sanitize_messages_for_llm(self._messages)
                     async for chunk in self.llm.chat_stream(
-                        self._messages, tools=tools_openai, temperature=0.3,
+                        send_messages, tools=tools_openai, temperature=0.3,
                     ):
                         if self._cancelled:
                             break
