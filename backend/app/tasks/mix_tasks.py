@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 import asyncio
@@ -14,7 +15,8 @@ from app.core.logging import get_logger
 from app.db.session import db_session
 from app.models import Clip, MixItem, MixProject, Song
 from app.models.job import JOB_RENDER_MIX
-from app.services.mix import MixRule, concat_clips, select_clips, total_duration
+from app.services.mix import MixRule, build_intro, concat_clips, select_clips, total_duration
+from app.services.publish.cover_builder import generate_covers
 from app.tasks.task_manager import task_manager
 
 logger = get_logger(__name__)
@@ -110,7 +112,12 @@ async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
             ))
         await s.commit()
 
-    # 4. 拼接
+    # 4. 封面片头（默认模板要求：封面优先合成后作为视频前 2 秒片头）
+    intro_path: str | None = None
+    if rule.intro_cover:
+        intro_path = await _build_intro_stage(job_id, project_id, proj, rule, selected)
+
+    # 5. 拼接
     out_dir = media_subdir("outputs")
     name_base = (proj.name or "mix")[:20]
     for ch in '<>:"/\\|?*':
@@ -119,12 +126,14 @@ async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
 
     # 拼接回调会在 ffmpeg 子线程里跑，提前捕获主事件循环以安全调度协程。
     main_loop = asyncio.get_running_loop()
+    # 有片头时：前 0~0.4 留给封面片头，拼接占 0.4~1.0；无片头时：拼接占 0.1~1.0
+    prog_start, prog_span = (0.4, 0.6) if intro_path else (0.1, 0.9)
 
     def on_prog(p: float, msg: str = "") -> None:
         # on_prog 是同步回调（在 ffmpeg 子线程里跑），用 run_coroutine_threadsafe
         # 把协程安全地调度回主事件循环，避免「coroutine was never awaited」。
         asyncio.run_coroutine_threadsafe(
-            task_manager.update_progress(job_id, 0.1 + p * 0.88, msg or "拼接中"),
+            task_manager.update_progress(job_id, prog_start + p * prog_span, msg or "拼接中"),
             main_loop,
         )
 
@@ -132,6 +141,7 @@ async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
         selected, out_path,
         transition=rule.transition,
         transition_dur=rule.transition_duration,
+        intro_path=intro_path,
         on_progress=on_prog,
     )
     if not res.success:
@@ -143,6 +153,86 @@ async def _do_render(job_id: str, project_id: str) -> dict[str, Any]:
         "duration": res.duration,
         "clip_count": res.clip_count,
     }
+
+
+async def _build_intro_stage(
+    job_id: str,
+    project_id: str,
+    proj: MixProject,
+    rule: MixRule,
+    selected: list,
+) -> str | None:
+    """生成封面片头：先生成三版封面（写回 MixProject），再合成 intro.mp4。
+
+    返回 intro.mp4 路径；任一环节失败则返回 None（拼接照常进行，只是没有片头）。
+    进度阶段映射：选片已完成(0.1)，封面 0.1~0.3，intro 0.3~0.4。
+    """
+    import sqlalchemy as sa
+    from app.services.mix.concat import _probe_dims
+
+    # 4a. 自动生成封面（generate_covers 需要 clip.song.title）
+    await task_manager.update_progress(job_id, 0.12, "生成封面片头素材")
+    for sel in selected:
+        # select_clips 是 join 查询，clip.song 关系未加载，这里显式挂上
+        sel.clip.song = sel.song
+    cover_clips = [sel.clip for sel in selected]
+
+    main_loop = asyncio.get_running_loop()
+
+    def cover_prog(p: float, msg: str = "") -> None:
+        asyncio.run_coroutine_threadsafe(
+            task_manager.update_progress(job_id, 0.1 + p * 0.2, msg or "生成封面中"),
+            main_loop,
+        )
+
+    cover_res = await generate_covers(proj, cover_clips, on_progress=cover_prog)
+    if not cover_res.success:
+        logger.warning("[render_mix %s] 封面生成失败，跳过片头: %s", job_id, cover_res.error)
+        return None
+
+    # 写回封面路径
+    async with db_session() as s:
+        await s.execute(
+            sa.update(MixProject).where(MixProject.id == project_id).values(
+                cover_landscape_path=cover_res.landscape_path,
+                cover_portrait_path=cover_res.portrait_path,
+                cover_ratio_4_3_path=cover_res.ratio_4_3_path,
+            )
+        )
+        await s.commit()
+
+    # 4b. 按项目 ratio 选片头封面
+    ratio = rule.ratio or proj.ratio or "16:9"
+    if ratio == "9:16":
+        cover_path = cover_res.portrait_path
+    else:
+        cover_path = cover_res.landscape_path  # 16:9 及其它用横屏
+    if not cover_path or not Path(cover_path).exists():
+        logger.warning("[render_mix %s] 片头封面文件不存在，跳过片头", job_id)
+        return None
+
+    # 4c. 合成 intro.mp4（分辨率取第一个正片片段）
+    w, h = await _probe_dims(selected[0].clip.path)
+    work = media_subdir("outputs") / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    intro_out = work / f"intro_{uuid.uuid4().hex[:6]}.mp4"
+
+    await task_manager.update_progress(job_id, 0.32, "合成封面片头")
+    intro_path = await build_intro(
+        cover_path=cover_path,
+        first_clip_path=selected[0].clip.path,
+        out_path=intro_out,
+        w=w, h=h,
+        duration=rule.intro_duration,
+        fade_out_dur=rule.intro_fade_out,
+        label=f"render_mix_{job_id[:8]}",
+    )
+    if not intro_path:
+        logger.warning("[render_mix %s] 片头合成失败，跳过片头", job_id)
+        return None
+
+    await task_manager.update_progress(job_id, 0.4, "封面片头就绪")
+    return intro_path
 
 
 def register() -> None:

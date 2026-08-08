@@ -168,8 +168,9 @@ async def _do_render(
     # 3. 输出路径
     clips_dir = media_subdir("clips")
     out_name = f"{title[:30]}_{ratio.replace(':', 'x')}_{uuid.uuid4().hex[:6]}.mp4"
-    # 清理文件名非法字符
-    for ch in '<>:"/\\|?*':
+    # 清理文件名非法字符；撇号会导致 ffmpeg filtergraph 里单引号串提前结束，
+    # 一并替换掉，避免后续字幕/缩略图滤镜解析错位。
+    for ch in '<>:"/\\|?*\'':
         out_name = out_name.replace(ch, "_")
     out_path = clips_dir / out_name
 

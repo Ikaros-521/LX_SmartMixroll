@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -69,6 +70,8 @@ export default function MixPage() {
       max_count?: number;
       transition: string;
       transition_duration: number;
+      intro_cover?: boolean;
+      intro_duration?: number;
     }) =>
       mixApi.create({
         name: v.name,
@@ -79,6 +82,8 @@ export default function MixPage() {
           max_count: v.max_count ?? null,
           transition: v.transition,
           transition_duration: v.transition_duration,
+          intro_cover: v.intro_cover ?? true,
+          intro_duration: v.intro_duration ?? 2.0,
         } as MixRule,
       }),
     onSuccess: () => {
@@ -189,11 +194,12 @@ export default function MixPage() {
                 heat_desc: '热度↓', random: '随机', title_asc: '标题↑', custom: '自定义',
               };
               return (
-                <Space size={4}>
+                <Space size={4} wrap>
                   <Tag>{map[rule?.sort] ?? rule?.sort}</Tag>
                   {rule?.transition === 'xfade' && <Tag color="blue">交叉</Tag>}
                   {rule?.transition === 'fade' && <Tag color="cyan">淡变</Tag>}
                   {rule?.transition === 'none' && <Tag>无转场</Tag>}
+                  {rule?.intro_cover !== false && <Tag color="purple">封面片头</Tag>}
                 </Space>
               );
             },
@@ -278,7 +284,11 @@ export default function MixPage() {
           form={form}
           layout="vertical"
           onFinish={(v) => createMut.mutate(v)}
-          initialValues={{ ratio: '16:9', sort: 'heat_desc', transition: 'xfade', transition_duration: 0.5 }}
+          initialValues={{
+            ratio: '16:9', sort: 'heat_desc',
+            transition: 'xfade', transition_duration: 0.5,
+            intro_cover: true, intro_duration: 2.0,
+          }}
         >
           <Form.Item name="name" label="项目名" rules={[{ required: true, message: '请输入项目名' }]}>
             <Input placeholder="如：热门华语 30 首" />
@@ -309,6 +319,14 @@ export default function MixPage() {
             </Form.Item>
             <Form.Item name="transition_duration" label="转场时长(秒)" style={{ flex: 1 }}>
               <InputNumber min={0} max={3} step={0.1} style={{ width: '100%' }} />
+            </Form.Item>
+          </Space>
+          <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
+            <Form.Item name="intro_cover" label="封面片头" valuePropName="checked" style={{ flex: 1 }} tooltip="合成时先生成封面，作为最终视频前 N 秒片头（封面静态展示+淡出，首段音频淡入）">
+              <Switch checkedChildren="开" unCheckedChildren="关" />
+            </Form.Item>
+            <Form.Item name="intro_duration" label="片头时长(秒)" style={{ flex: 1 }}>
+              <InputNumber min={0.5} max={10} step={0.5} style={{ width: '100%' }} />
             </Form.Item>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>

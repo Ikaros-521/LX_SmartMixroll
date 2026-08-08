@@ -42,12 +42,15 @@ async def concat_clips(
     transition: str,
     transition_dur: float,
     *,
+    intro_path: Optional[str] = None,
     on_progress=None,
 ) -> ConcatResult:
     """拼接多个片段。
 
     transition: none / fade / xfade
     transition_dur: 转场时长（秒），xfade/fade 用
+    intro_path: 可选的片头片段路径。若提供，会作为最终视频最前面的一段
+                （intro 与第一个正片片段之间直接硬接，不做 xfade）。
     on_progress: 进度回调 (0~1)
     """
     out_path = Path(out_path)
@@ -68,8 +71,12 @@ async def concat_clips(
     target_w, target_h = await _probe_dims(paths[0])
 
     n = len(selected)
-    logger.info("拼接 %d 个片段, 转场=%s dur=%.2fs, 目标 %dx%d",
-                n, transition, transition_dur, target_w, target_h)
+    has_intro = bool(intro_path) and Path(intro_path).exists()
+    logger.info(
+        "拼接 %d 个片段, 转场=%s dur=%.2fs, 目标 %dx%d, 片头=%s",
+        n, transition, transition_dur, target_w, target_h,
+        "有" if has_intro else "无",
+    )
 
     # 选拼接策略
     use_xfade = (
@@ -82,26 +89,36 @@ async def concat_clips(
         return await _concat_xfade(
             selected, out_path, paths, transition_dur,
             target_w, target_h, on_progress,
+            intro_path=intro_path if has_intro else None,
         )
     else:
         return await _concat_simple(
             selected, out_path, paths,
             target_w, target_h, transition == T_FADE, transition_dur,
             on_progress,
+            intro_path=intro_path if has_intro else None,
         )
 
 
 async def _concat_simple(
     selected, out_path, paths, w, h,
     do_fade: bool, fade_dur: float, on_progress,
+    *,
+    intro_path: Optional[str] = None,
+    already_normalized: bool = False,
 ) -> ConcatResult:
-    """concat demuxer 拼接。可选给每段加 fade in/out。"""
+    """concat demuxer 拼接。可选给每段加 fade in/out。
+
+    already_normalized: 调用方（_concat_xfade 回退分支）传入的 paths 已经
+        规格化过且可能就叫 norm_0000.mp4，此时不能再原地规格化（ffmpeg 无法
+        原地覆盖同名文件，会报 "cannot edit existing files in-place"）。
+    """
     work = media_subdir("outputs") / "_work"
     work.mkdir(parents=True, exist_ok=True)
 
     # 若需要 fade 或规格不完全一致，先把每段规格化
     norm_paths: list[str] = []
-    need_normalize = do_fade or True  # 规格化保证 concat demuxer 一定成功
+    need_normalize = (not already_normalized) and (do_fade or True)
 
     if need_normalize:
         total = len(paths)
@@ -110,12 +127,21 @@ async def _concat_simple(
             norm = await _normalize_clip(p, work / f"norm_{i:04d}.mp4", w, h, do_fade, fade_dur)
             norm_paths.append(str(norm))
     else:
-        norm_paths = paths
+        norm_paths = list(paths)
+
+    # 片头：规格化后插到最前面（intro 自带淡出，不做额外 fade）
+    final_paths = norm_paths
+    clip_count = len(paths)
+    if intro_path:
+        intro_norm = await _normalize_clip(
+            intro_path, work / "intro_norm.mp4", w, h, False, 0,
+        )
+        final_paths = [str(intro_norm)] + norm_paths
 
     # concat demuxer 文件
     list_file = work / f"concatlist_{out_path.stem}.txt"
     list_file.write_text(
-        "\n".join(f"file '{p}'" for p in norm_paths) + "\n",
+        "\n".join(f"file '{p}'" for p in final_paths) + "\n",
         encoding="utf-8",
     )
 
@@ -131,20 +157,25 @@ async def _concat_simple(
         on_progress, 0.45 + p * 0.5, "拼接中"
     ), label="concat_simple")
     if not res.success:
-        return ConcatResult(False, "", 0, len(paths), error=res.error_message())
+        return ConcatResult(False, "", 0, clip_count, error=res.error_message())
 
     dur = await probe_duration(str(out_path)) or 0.0
     _progress(on_progress, 1.0, "完成")
-    return ConcatResult(True, str(out_path), dur, len(paths))
+    return ConcatResult(True, str(out_path), dur, clip_count)
 
 
 async def _concat_xfade(
     selected, out_path, paths, transition_dur, w, h, on_progress,
+    *,
+    intro_path: Optional[str] = None,
 ) -> ConcatResult:
     """xfade 交叉淡化拼接。
 
     策略：先把每段规格化（统一分辨率/fps/带音频），再构建 filter_complex。
     对于较多片段，filter_complex 链会很长但 ffmpeg 能处理。
+
+    若提供 intro_path：intro 作为输入 [0]，intro→clip0 用 concat=n=2 硬接
+    （intro 自带结尾淡出），clip0→clip1 起正常 xfade 链，offset 累加 intro 时长。
     """
     work = media_subdir("outputs") / "_work"
     work.mkdir(parents=True, exist_ok=True)
@@ -163,34 +194,84 @@ async def _concat_xfade(
     # 2. 重新探测规格化后的时长（更准确）
     durations = [await probe_duration(p) or 0 for p in norm_paths]
 
+    # 片头：规格化并作为第一个输入
+    intro_norm: Optional[str] = None
+    intro_dur = 0.0
+    if intro_path:
+        intro_norm = str(await _normalize_clip(
+            intro_path, work / "intro_norm.mp4", w, h, False, 0, ensure_audio=True,
+        ))
+        intro_dur = await probe_duration(intro_norm) or 0
+
     # 3. 构建 filter_complex
-    # 输入：-i norm_0 -i norm_1 ...
+    # 输入顺序：[intro?] norm_0 norm_1 ...
+    #
+    # 关键：xfade 要求两个输入流的 timebase 完全一致，否则报
+    #   "main timebase (1/X) do not match xfade timebase (1/Y)"
+    # 不同来源/编码器的视频轨 timebase 可能不同（如 1/15360 vs 1/1000000），
+    # 因此对每个输入视频流先套 fps+settb 强制统一时间基，再进入 xfade。
+    fps = settings.DEFAULT_FPS
     inputs: list[str] = []
+    input_offset = 0  # 正片 norm_0 在输入列表里的索引
+    if intro_norm:
+        inputs += ["-i", intro_norm]
+        input_offset = 1
     for p in norm_paths:
         inputs += ["-i", p]
 
-    # 视频 xfade 链
+    # 对每个输入做时间基归一化：[N:v] -> [ivN]，[N:a] -> [iaN]
     vfilter_parts: list[str] = []
     afilter_parts: list[str] = []
-    # 累计 offset：每加一段，offset = 之前累计时长 - 该次转场时长
-    cumulative = 0.0
-    prev_v = "[0:v]"
-    prev_a = "[0:a]"
-    for i in range(1, total):
-        offset = cumulative + durations[i - 1] - transition_dur
-        if offset < 0:
-            offset = 0
-        out_v = f"[v{i}]"
-        out_a = f"[a{i}]"
+    n_inputs = (1 if intro_norm else 0) + total
+    for idx in range(n_inputs):
         vfilter_parts.append(
-            f"{prev_v}[{i}:v]xfade=transition=fade:duration={transition_dur:.3f}:offset={offset:.3f}{out_v}"
+            f"[{idx}:v]fps={fps},settb=AVTB[iv{idx}]"
         )
         afilter_parts.append(
-            f"{prev_a}[{i}:a]acrossfade=d={transition_dur:.3f}{out_a}"
+            f"[{idx}:a]asettb=AVTB[ia{idx}]"
+        )
+
+    # 如果有片头：先把 intro[0] 与正片[1] 用 concat 拼接成一条连续流，
+    # 再以这条流为起点继续做 clip1, clip2 ... 的 xfade。
+    if intro_norm:
+        # [iv0][iv1]concat=n=2:v=1:a=0[vbase]; [ia0][ia1]concat=n=2:v=0:a=1[abase]
+        vfilter_parts.append(
+            f"[iv0][iv{input_offset}]concat=n=2:v=1:a=0[vbase]"
+        )
+        afilter_parts.append(
+            f"[ia0][ia{input_offset}]concat=n=2:v=0:a=1[abase]"
+        )
+        prev_v = "[vbase]"
+        prev_a = "[abase]"
+        # base 流当前时长 = intro + 正片第一段
+        prev_len = intro_dur + durations[0]
+        # xfade 链从正片第二段开始（输入索引 input_offset+1）
+        xfade_start = input_offset + 1
+    else:
+        prev_v = "[iv0]"
+        prev_a = "[ia0]"
+        prev_len = durations[0]
+        xfade_start = 1
+
+    # xfade 链：每次把下一段正片交叉淡入。
+    # offset = prev_len - transition_dur（在该时刻开始重叠）
+    # 新流长度 = offset + 当前新段时长
+    for i in range(xfade_start, input_offset + total):
+        offset = prev_len - transition_dur
+        if offset < 0:
+            offset = 0
+        idx = i - input_offset  # 仅用于输出标签命名
+        out_v = f"[v{idx}]"
+        out_a = f"[a{idx}]"
+        vfilter_parts.append(
+            f"{prev_v}[iv{i}]xfade=transition=fade:duration={transition_dur:.3f}:offset={offset:.3f}{out_v}"
+        )
+        afilter_parts.append(
+            f"{prev_a}[ia{i}]acrossfade=d={transition_dur:.3f}{out_a}"
         )
         prev_v = out_v
         prev_a = out_a
-        cumulative = offset
+        prev_len = offset + durations[idx]
 
     filter_complex = ";".join(vfilter_parts + afilter_parts)
     # 末尾的视频流名
@@ -207,17 +288,20 @@ async def _concat_xfade(
         "-movflags", "+faststart",
         str(out_path),
     ]
-    est_dur = sum(durations) - (total - 1) * transition_dur
+    est_dur = sum(durations) - (total - 1) * transition_dur + intro_dur
     res = await run_ffmpeg(
         args, total_duration=max(1.0, est_dur),
         on_progress=lambda p: _progress(on_progress, 0.45 + p * 0.5, "xfade 拼接中"),
         label="concat_xfade",
     )
     if not res.success:
-        # xfade 失败时回退 simple
+        # xfade 失败时回退 simple。注意：norm_paths 已是规格化产物（可能就叫
+        # norm_0000.mp4），不能再原地规格化，故标记 already_normalized=True。
         logger.warning("xfade 失败，回退 simple concat: %s", res.error_message())
         return await _concat_simple(
             selected, out_path, norm_paths, w, h, False, 0, on_progress,
+            intro_path=intro_path,
+            already_normalized=True,
         )
 
     dur = await probe_duration(str(out_path)) or 0.0

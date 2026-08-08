@@ -85,7 +85,7 @@ class LLMClient:
         }
         body: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _adapt_messages_for_provider(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -140,7 +140,7 @@ class LLMClient:
         }
         body: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _adapt_messages_for_provider(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
@@ -235,6 +235,42 @@ class LLMClient:
             {"role": "user", "content": user_message},
         ]
         return await self.chat(messages, tools=tools, temperature=temperature, max_tokens=max_tokens)
+
+
+def _adapt_messages_for_provider(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把消息历史适配为目标 provider 能接受的形态。
+
+    背景：部分自建/代理型 OpenAI 兼容服务（如 Rust 实现的网关）的 messages
+    role 枚举只覆盖 user/assistant/system，收到 OpenAI 标准的 role=tool 消息会
+    反序列化失败并返回 400：
+        "unknown variant `tool`, expected one of `user`, `assistant`, `system`"
+    而 assistant 携带 tool_calls 这类结构，这些 provider 通常能正常处理。
+
+    策略：把 role=tool 的工具结果消息转成 role=user，并把 tool_call_id 与
+    工具名/结果放进 content（结构化 JSON 文本），让模型在 user 消息里看到工具
+    执行结果。原 tool_call_id 不再以顶层字段下发（避免触发未知字段校验）。
+
+    这是对 tool-calling 协议不完整支持的兜底；官方 OpenAI / 智谱官方 / DeepSeek
+    等支持 role=tool 的 provider 上，转换后内容语义等价，不影响多轮工具调用。
+    """
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if msg.get("role") != "tool":
+            out.append(msg)
+            continue
+        content = msg.get("content")
+        payload: dict[str, Any] = {"result": content}
+        if msg.get("tool_call_id"):
+            payload["tool_call_id"] = msg["tool_call_id"]
+        if msg.get("name"):
+            payload["name"] = msg["name"]
+        out.append({
+            "role": "user",
+            "content": json.dumps(payload, ensure_ascii=False),
+        })
+    return out
 
 
 def get_llm_client(
