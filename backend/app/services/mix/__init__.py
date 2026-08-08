@@ -1,5 +1,6 @@
 """混排服务：规则引擎 + 拼接引擎。"""
 from app.services.mix.concat import ConcatResult, concat_clips
+from app.services.mix.intro_builder import build_intro
 from app.services.mix.mixer import (
     T_FADE,
     T_NONE,
@@ -17,6 +18,7 @@ __all__ = [
     "total_duration",
     "concat_clips",
     "ConcatResult",
+    "build_intro",
     "T_NONE",
     "T_FADE",
     "T_XFADE",

@@ -44,6 +44,15 @@ class MixRule:
     transition: str = T_XFADE
     transition_duration: float = 0.5
 
+    # ---- 片头（封面作为视频开头的片头）----
+    # 是否在最终视频开头插入「封面片头」：render 时自动先生成封面，
+    # 再合成一段封面静态展示 + 首段音频淡入的短片段前置。
+    intro_cover: bool = True
+    # 片头总时长（秒），默认 2 秒
+    intro_duration: float = 2.0
+    # 片头结尾视频淡出时长（秒），淡出后硬接第一个正片片段
+    intro_fade_out: float = 0.4
+
     @classmethod
     def from_dict(cls, d: dict) -> "MixRule":
         return cls(
@@ -55,6 +64,9 @@ class MixRule:
             ratio=d.get("ratio"),
             transition=d.get("transition", T_XFADE),
             transition_duration=d.get("transition_duration", 0.5),
+            intro_cover=d.get("intro_cover", True),
+            intro_duration=float(d.get("intro_duration", 2.0)),
+            intro_fade_out=float(d.get("intro_fade_out", 0.4)),
         )
 
 

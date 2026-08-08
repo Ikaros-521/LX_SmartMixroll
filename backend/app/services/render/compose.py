@@ -128,8 +128,8 @@ async def compose_clip(
     # 字幕烧录（libass）。注意 ass 路径在 Windows 需转义。
     # fontsdir 指向自带字体目录，让 ASS 里的 fontname 能命中项目内置的
     # 免费可商用字体（飞花宋体），不依赖目标机器的系统字体。
-    ass_path_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
-    fontsdir_escaped = str(settings.fonts_dir).replace("\\", "/").replace(":", r"\:")
+    ass_path_escaped = _escape_filter_path(ass_path)
+    fontsdir_escaped = _escape_filter_path(settings.fonts_dir)
     vf_parts.append(
         f"subtitles='{ass_path_escaped}':fontsdir='{fontsdir_escaped}'"
     )
@@ -228,6 +228,23 @@ def _default_style(ratio: str) -> SubtitleStyle:
         shadow=3.0,
         bold=-1,
     )
+
+
+def _escape_filter_path(path) -> str:
+    """转义 filtergraph 选项里的文件路径（subtitles/fontsdir 等使用）。
+
+    ffmpeg filtergraph 解析规则：
+      - 反斜杠、冒号是结构字符，需转义（Windows 盘符 C: → C\\:）
+      - 路径放进 '...' 单引号里可避免逗号/冒号歧义，但单引号本身
+        在引号串内无法用反斜杠转义——一旦路径含单引号（如歌名
+        "That's"），引号串会在撇号处提前结束，导致后续选项解析错位。
+        解决办法：把单引号整体替换成等价可见但不冲突的字符。
+        这里换成 ’（U+2019 右单引号），视觉接近且不破坏 filtergraph。
+    """
+    s = str(path).replace("\\", "/")
+    s = s.replace(":", r"\:")
+    s = s.replace("'", "\u2019")
+    return s
 
 
 def _escape_drawtext(text: str) -> str:

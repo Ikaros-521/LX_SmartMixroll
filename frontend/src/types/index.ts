@@ -119,6 +119,10 @@ export interface MixRule {
   transition?: 'none' | 'fade' | 'xfade';
   transition_duration?: number;
   ratio?: string | null;
+  // 封面片头：合成时先生成封面，作为最终视频前 N 秒片头
+  intro_cover?: boolean;
+  intro_duration?: number;
+  intro_fade_out?: number;
 }
 
 export interface MixItem {
