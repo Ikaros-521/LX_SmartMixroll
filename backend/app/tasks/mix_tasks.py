@@ -220,7 +220,6 @@ async def _build_intro_stage(
     await task_manager.update_progress(job_id, 0.32, "合成封面片头")
     intro_path = await build_intro(
         cover_path=cover_path,
-        first_clip_path=selected[0].clip.path,
         out_path=intro_out,
         w=w, h=h,
         duration=rule.intro_duration,
