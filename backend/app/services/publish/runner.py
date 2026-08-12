@@ -187,18 +187,32 @@ async def start_worker(
 
 
 def _worker_env(payload: PublishTaskPayload) -> dict[str, str]:
-    """子进程环境变量：继承父进程 + 设 PYTHONIOENCODING（Windows 中文 stdout）。"""
+    """子进程环境变量：继承父进程 + 设 PYTHONIOENCODING（Windows 中文 stdout）。
+
+    发布 worker 的超时经 task.json（payload.timeouts）传递，不依赖环境变量；
+    headless 经 os.environ 由 worker 自行写入。此处仅保证基础环境。
+    """
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
-async def start_login_worker(platform: str, account: str, on_complete=None) -> None:
+async def start_login_worker(platform: str, account: str, on_complete=None,
+                             timeouts: dict | None = None) -> None:
     """拉起登录子进程（--publisher-login）。
 
     登录流程会弹出可见浏览器窗口供用户扫码，结束后回调。
+
+    Args:
+        timeouts: 各阶段超时（秒）。None 时主进程已通过 settings_store 回写
+                  settings 单例，但子进程是独立进程，故需显式传入。
+                  经 PUBLISH_TIMEOUTS_JSON 环境变量传给子进程。
     """
     cmd = _worker_cmd(["--publisher-login", platform, account])
+
+    env = _worker_env_simple()
+    if timeouts:
+        env["PUBLISH_TIMEOUTS_JSON"] = json.dumps(timeouts)
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -206,7 +220,7 @@ async def start_login_worker(platform: str, account: str, on_complete=None) -> N
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=str(BACKEND_DIR),
-            env=_worker_env_simple(),
+            env=env,
         )
     except Exception as exc:
         logger.exception("启动登录 worker 失败 platform=%s", platform)

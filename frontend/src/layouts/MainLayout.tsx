@@ -11,6 +11,7 @@ import {
   CloudSyncOutlined,
   RobotOutlined,
   CloudUploadOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { JobIndicator } from '@/components/JobIndicator';
 
@@ -62,6 +63,11 @@ const menuItems = [
     key: '/jobs',
     icon: <CloudSyncOutlined />,
     label: <Link to="/jobs">任务</Link>,
+  },
+  {
+    key: '/settings',
+    icon: <SettingOutlined />,
+    label: <Link to="/settings">设置</Link>,
   },
 ];
 

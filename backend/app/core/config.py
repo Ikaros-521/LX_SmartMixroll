@@ -72,7 +72,16 @@ class Settings(BaseSettings):
     # 用于本机开了 VPN/代理时，让自动化浏览器也能加载目标站（如 B站 s1.hdslb.com）的静态资源。
     PUBLISH_BROWSER_PROXY: Optional[str] = None
     # 发布任务默认是否无头（true=后台无界面，false=显示浏览器窗口便于排查）
+    # 注：实际运行值以 DB app_settings 为准（settings_store 启动时覆盖此字段）；
+    #     此处仅作为 DB 无记录时的兜底默认 + .env 覆盖入口。
     PUBLISH_HEADLESS: bool = True
+    # 发布各阶段超时（秒）。同样以 DB 为准，此处为兜底默认。
+    # 大视频/慢网络时上传与转码易超时，默认给得较宽松。
+    PUBLISH_TIMEOUT_GOTO: int = 90          # page.goto（上传页/登录页加载）
+    PUBLISH_TIMEOUT_LOGIN_SCAN: int = 300   # 扫码登录最长等待
+    PUBLISH_TIMEOUT_UPLOAD: int = 900       # 视频 upload_done 等待（上传+转码完成）
+    PUBLISH_TIMEOUT_PUBLISH_BTN: int = 300  # 投稿按钮可点击等待（转码未完会 disabled）
+    PUBLISH_TIMEOUT_SELECTOR: int = 10      # 选择器 fill/click visible 等待
 
     # ---- 渲染默认参数 ----
     DEFAULT_VIDEO_BITRATE: str = "4500k"

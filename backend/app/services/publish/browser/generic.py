@@ -28,11 +28,29 @@ from app.services.publish.browser.types import PublishItem, TaskItemResult
 
 logger = logging.getLogger("publisher.generic")
 
+# ── 超时兜底默认值（秒 / 毫秒）─────────────────────────────────────────────
+# 当 task.json 未携带 timeouts（旧版本兼容）或某项缺失时使用。
+# 正常流程下这些值由主进程从 DB app_settings 读取并经 PublishTaskPayload 注入。
+DEFAULT_T_GOTO = 90            # page.goto 加载（上传页/登录页）
+DEFAULT_T_LOGIN_SCAN = 300     # 扫码登录最长等待
+DEFAULT_T_UPLOAD = 900         # 上传 + 转码完成等待
+DEFAULT_T_PUBLISH_BTN = 300    # 投稿按钮可点击等待
+DEFAULT_T_SELECTOR = 10        # 选择器 fill/click visible 等待
 
-async def _cookie_auth(cfg: PlatformConfig, account_file: str) -> bool:
+
+def _t(timeouts: dict | None, key: str, default_sec: int) -> int:
+    """从 timeouts dict 取秒级超时，缺失返回默认。"""
+    if not timeouts:
+        return default_sec
+    v = timeouts.get(key)
+    return int(v) if v is not None else default_sec
+
+
+async def _cookie_auth(cfg: PlatformConfig, account_file: str, timeouts: dict | None = None) -> bool:
     """通用 cookie 校验：打开上传页，若 URL 含登录后片段且无登录按钮 → 有效。"""
     from patchright.async_api import async_playwright
 
+    t_goto_ms = _t(timeouts, "goto", DEFAULT_T_GOTO) * 1000
     resolved = resolve_browser()
     proxy = await read_publish_proxy_config()
     launch_kwargs = build_launch_kwargs(resolved, headless=True, proxy=proxy)
@@ -44,7 +62,7 @@ async def _cookie_auth(cfg: PlatformConfig, account_file: str) -> bool:
                     context = await browser.new_context(storage_state=account_file)
                     context = await set_init_script(context)
                     page = await context.new_page()
-                    await page.goto(cfg.upload_url, wait_until="domcontentloaded", timeout=60000)
+                    await page.goto(cfg.upload_url, wait_until="domcontentloaded", timeout=t_goto_ms)
                     await page.wait_for_timeout(2500)
                     has_login = await page.get_by_text(cfg.login_btn_text, exact=False).first.count()
                     if cfg.logged_in_url_fragment in page.url and not has_login:
@@ -56,7 +74,7 @@ async def _cookie_auth(cfg: PlatformConfig, account_file: str) -> bool:
     return False
 
 
-async def check_login(platform: str, account: str = "main") -> bool:
+async def check_login(platform: str, account: str = "main", timeouts: dict | None = None) -> bool:
     """精确校验某账号登录态。"""
     cfg = get_config(platform)
     if not cfg:
@@ -64,10 +82,10 @@ async def check_login(platform: str, account: str = "main") -> bool:
     f = cookie_file_for(platform, account)
     if not f.exists():
         return False
-    return await _cookie_auth(cfg, str(f))
+    return await _cookie_auth(cfg, str(f), timeouts=timeouts)
 
 
-async def _do_login(cfg: PlatformConfig, account_file: str) -> bool:
+async def _do_login(cfg: PlatformConfig, account_file: str, timeouts: dict | None = None) -> bool:
     """通用扫码登录：打开首页→等待扫码→检测登录成功→保存 cookie。"""
     from patchright.async_api import async_playwright
 
@@ -79,6 +97,8 @@ async def _do_login(cfg: PlatformConfig, account_file: str) -> bool:
     emit_progress(platform=cfg.name, step="login_qrcode", status="running", pct=5,
                   message=f"已打开{cfg.label}登录页，请在弹出的浏览器中扫码")
 
+    t_goto_ms = _t(timeouts, "goto", DEFAULT_T_GOTO) * 1000
+    t_login_scan = _t(timeouts, "login_scan", DEFAULT_T_LOGIN_SCAN)
     playwright = None
     browser = None
     try:
@@ -88,16 +108,18 @@ async def _do_login(cfg: PlatformConfig, account_file: str) -> bool:
         context = await set_init_script(context)
         page = await context.new_page()
 
-        await page.goto(cfg.creator_home, wait_until="domcontentloaded", timeout=90000)
+        await page.goto(cfg.creator_home, wait_until="domcontentloaded", timeout=t_goto_ms)
         try:
-            await page.get_by_text(cfg.login_btn_text, exact=False).first.wait_for(state="attached", timeout=60000)
+            await page.get_by_text(cfg.login_btn_text, exact=False).first.wait_for(state="attached", timeout=t_goto_ms)
         except Exception:
             pass
         emit_progress(platform=cfg.name, step="login_wait", status="running", pct=10,
-                      message="等待扫码登录完成（最长 5 分钟），请在浏览器中扫码")
+                      message=f"等待扫码登录完成（最长 {t_login_scan // 60} 分钟），请在浏览器中扫码")
 
         login_done = False
-        for i in range(100):  # 5min
+        # 扫码轮询：每 3s 一次，共 t_login_scan//3 次
+        login_poll_loops = max(1, t_login_scan // 3)
+        for i in range(login_poll_loops):
             try:
                 if page.is_closed():
                     emit_error(f"{cfg.label}浏览器页面已关闭，登录中止")
@@ -120,14 +142,14 @@ async def _do_login(cfg: PlatformConfig, account_file: str) -> bool:
             await asyncio.sleep(3)
 
         if not login_done:
-            emit_error(f"{cfg.label}登录超时（5 分钟未完成扫码）")
+            emit_error(f"{cfg.label}登录超时（{t_login_scan // 60} 分钟未完成扫码）")
             return False
 
         await asyncio.sleep(2)
         Path(account_file).parent.mkdir(parents=True, exist_ok=True)
         await context.storage_state(path=account_file)
 
-        if await _cookie_auth(cfg, account_file):
+        if await _cookie_auth(cfg, account_file, timeouts=timeouts):
             emit_progress(platform=cfg.name, step="login_wait", status="success", pct=15,
                           message=f"{cfg.label}登录成功，cookie 已保存")
             return True
@@ -150,29 +172,30 @@ async def _do_login(cfg: PlatformConfig, account_file: str) -> bool:
                 pass
 
 
-async def login(platform: str, account: str = "main") -> bool:
+async def login(platform: str, account: str = "main", timeouts: dict | None = None) -> bool:
     """触发平台扫码登录。"""
     cfg = get_config(platform)
     if not cfg:
         emit_error(f"不支持的平台: {platform}")
         return False
     f = cookie_file_for(platform, account)
-    if f.exists() and await _cookie_auth(cfg, str(f)):
+    if f.exists() and await _cookie_auth(cfg, str(f), timeouts=timeouts):
         emit_log(f"{cfg.label}账号已登录（cookie 有效），无需重复登录")
         return True
-    return await _do_login(cfg, str(f))
+    return await _do_login(cfg, str(f), timeouts=timeouts)
 
 
-async def _try_selectors(page, selectors: str, action: str = "fill", value: str = "") -> bool:
+async def _try_selectors(page, selectors: str, action: str = "fill", value: str = "",
+                        selector_timeout_ms: int = DEFAULT_T_SELECTOR * 1000) -> bool:
     """多候选选择器兜底：依次尝试，第一个成功的生效。"""
     for sel in [s.strip() for s in selectors.split(",") if s.strip()]:
         try:
             loc = page.locator(sel).first
             if action == "fill":
-                await loc.wait_for(state="visible", timeout=10000)
+                await loc.wait_for(state="visible", timeout=selector_timeout_ms)
                 await loc.fill(value)
             elif action == "click":
-                await loc.wait_for(state="visible", timeout=10000)
+                await loc.wait_for(state="visible", timeout=selector_timeout_ms)
                 await loc.click()
             return True
         except Exception:
@@ -206,7 +229,7 @@ async def _any_visible(page, selectors: str) -> bool:
     return False
 
 
-async def _wait_upload_done(page, cfg: PlatformConfig, timeout_sec: int = 600) -> bool:
+async def _wait_upload_done(page, cfg: PlatformConfig, timeout_sec: int = DEFAULT_T_UPLOAD) -> bool:
     """等待视频上传/转码完成。返回 True=完成，False=超时或失败。
 
     优先用平台配置的 upload_done_selector 轮询检测（B站等）；
@@ -234,7 +257,8 @@ async def _wait_upload_done(page, cfg: PlatformConfig, timeout_sec: int = 600) -
     return False
 
 
-async def _set_cover(page, cfg: PlatformConfig, cover_path: str | None) -> None:
+async def _set_cover(page, cfg: PlatformConfig, cover_path: str | None,
+                     selector_timeout_ms: int = DEFAULT_T_SELECTOR * 1000) -> None:
     """设置封面（B站等平台必填项，缺封面「立即投稿」会 disabled）。
 
     策略由 cfg.cover_strategy 决定：
@@ -269,7 +293,7 @@ async def _set_cover(page, cfg: PlatformConfig, cover_path: str | None) -> None:
     for sel in [s.strip() for s in cfg.cover_entry_selector.split(",") if s.strip()]:
         try:
             loc = page.locator(sel).first
-            await loc.wait_for(state="visible", timeout=8000)
+            await loc.wait_for(state="visible", timeout=selector_timeout_ms)
             await loc.click(force=True)
             entry_clicked = True
             break
@@ -285,7 +309,7 @@ async def _set_cover(page, cfg: PlatformConfig, cover_path: str | None) -> None:
     if strategy == "upload_cover" and cover_path and Path(cover_path).is_file():
         try:
             cover_input = page.locator("input[type='file'][accept*='image'], input[type='file']").first
-            await cover_input.wait_for(state="attached", timeout=8000)
+            await cover_input.wait_for(state="attached", timeout=selector_timeout_ms)
             await cover_input.set_input_files(cover_path)
             emit_log(f"{cfg.label}已上传自定义封面: {Path(cover_path).name}")
             await page.wait_for_timeout(2000)
@@ -402,8 +426,15 @@ async def _set_originality(page, cfg: PlatformConfig) -> None:
         pass
 
 
-async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
-    """通用发布流程。供 worker 调用。"""
+async def publish(item: PublishItem, video_path: str, timeouts: dict | None = None) -> TaskItemResult:
+    """通用发布流程。供 worker 调用。
+
+    Args:
+        item: 单平台发布请求
+        video_path: 视频文件绝对路径
+        timeouts: 各阶段超时（秒）。key: goto/login_scan/upload/publish_btn/selector。
+                  为 None 或缺失时用模块默认值。
+    """
     from patchright.async_api import async_playwright
 
     cfg = get_config(item.platform)
@@ -413,6 +444,12 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
         result.message = f"不支持的平台: {item.platform}"
         emit_error(result.message)
         return result
+
+    # 解析各阶段超时（缺失走默认）
+    t_goto_ms = _t(timeouts, "goto", DEFAULT_T_GOTO) * 1000
+    t_upload = _t(timeouts, "upload", DEFAULT_T_UPLOAD)
+    t_publish_btn = _t(timeouts, "publish_btn", DEFAULT_T_PUBLISH_BTN)
+    selector_ms = _t(timeouts, "selector", DEFAULT_T_SELECTOR) * 1000
 
     start_ts = datetime.now()
 
@@ -449,7 +486,7 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
             goto_ok = False
             for wait_strategy in ("networkidle", "domcontentloaded"):
                 try:
-                    await page.goto(cfg.upload_url, wait_until=wait_strategy, timeout=60000)
+                    await page.goto(cfg.upload_url, wait_until=wait_strategy, timeout=t_goto_ms)
                     goto_ok = True
                     break
                 except Exception as exc:
@@ -465,7 +502,7 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
             for sel in [cfg.upload_input_selector, "input[type='file']", "input[accept*='video']"]:
                 try:
                     inp = page.locator(sel).first
-                    await inp.wait_for(state="attached", timeout=15000)
+                    await inp.wait_for(state="attached", timeout=selector_ms)
                     await inp.set_input_files(video_path)
                     uploaded = True
                     break
@@ -478,11 +515,12 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
             if cfg.title_selector and item.title:
                 emit_progress(platform=cfg.name, step="fill_meta", status="running", pct=50,
                               message="填写标题、描述、话题")
-                await _try_selectors(page, cfg.title_selector, "fill", item.title[:50])
+                await _try_selectors(page, cfg.title_selector, "fill", item.title[:50],
+                                     selector_timeout_ms=selector_ms)
 
             # 填描述 + 话题
             if cfg.desc_selector:
-                if await _try_selectors(page, cfg.desc_selector, "click"):
+                if await _try_selectors(page, cfg.desc_selector, "click", selector_timeout_ms=selector_ms):
                     await page.keyboard.press("Control+KeyA")
                     await page.keyboard.press("Delete")
                     desc = _strip_inline_tags(item.description or "").strip()
@@ -500,7 +538,7 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
             # 等视频上传/转码完成
             emit_progress(platform=cfg.name, step="uploading", status="running", pct=70,
                           message="等待视频上传/处理完成")
-            upload_ok = await _wait_upload_done(page, cfg, timeout_sec=600)
+            upload_ok = await _wait_upload_done(page, cfg, timeout_sec=t_upload)
             if not upload_ok:
                 emit_progress(platform=cfg.name, step="uploading", status="running", pct=70,
                               message="上传完成检测未确认，仍尝试投稿（可能失败）")
@@ -509,14 +547,14 @@ async def publish(item: PublishItem, video_path: str) -> TaskItemResult:
                               message="视频上传/处理完成")
 
             # 设置封面 + 创作声明（B站必填项）
-            await _set_cover(page, cfg, item.cover_path)
+            await _set_cover(page, cfg, item.cover_path, selector_timeout_ms=selector_ms)
             await _set_originality(page, cfg)
 
             # 点发布按钮（等待按钮可点击：转码完成前通常 disabled）
             emit_progress(platform=cfg.name, step="publishing", status="running", pct=90,
                           message=f"点击{cfg.publish_btn_text}按钮")
             published = False
-            deadline = datetime.now().timestamp() + 180
+            deadline = datetime.now().timestamp() + t_publish_btn
             clicked_once = False
             btn_text = cfg.publish_btn_text
             while datetime.now().timestamp() < deadline:
