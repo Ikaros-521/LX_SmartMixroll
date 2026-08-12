@@ -43,8 +43,16 @@ def asyncio_run(coro):
 
 def _run_login(platform: str, account: str) -> int:
     """登录子模式：--publisher-login <platform> <account>。"""
+    # 登录 worker 由 runner 直接拉起（不经 task.json），超时通过环境变量传入
+    timeouts = {}
+    raw = os.environ.get("PUBLISH_TIMEOUTS_JSON", "")
+    if raw:
+        try:
+            timeouts = json.loads(raw)
+        except Exception:
+            timeouts = {}
     try:
-        ok = asyncio_run(generic_publisher.login(platform, account))
+        ok = asyncio_run(generic_publisher.login(platform, account, timeouts=timeouts or None))
         return 0 if ok else 1
     except Exception:
         emit_error(f"登录异常:\n{traceback.format_exc()}")
@@ -67,6 +75,8 @@ def main(task_json_path: str) -> int:
     emit_log(f"视频: {payload.video_path}")
     emit_log(f"目标平台: {[it.platform for it in payload.items]}")
     emit_log(f"浏览器模式: {'无头（后台）' if payload.headless else '有头（显示窗口，便于排查）'}")
+    if payload.timeouts:
+        emit_log(f"超时配置: {payload.timeouts}")
 
     # 把 headless 写入环境变量，供 generic.py 读取
     os.environ["PUBLISH_HEADLESS"] = "true" if payload.headless else "false"
@@ -98,7 +108,7 @@ def main(task_json_path: str) -> int:
                       message=f"[{idx + 1}/{total}] 开始发布")
 
         try:
-            r = asyncio_run(generic_publisher.publish(item, payload.video_path))
+            r = asyncio_run(generic_publisher.publish(item, payload.video_path, timeouts=payload.timeouts))
             results.append(r)
         except Exception as exc:
             emit_error(f"平台 {platform} 执行异常:\n{traceback.format_exc()}")

@@ -213,7 +213,15 @@ async def login_account(
                     ))
             await s.commit()
 
-    asyncio.create_task(start_login_worker(platform, account, on_complete=_on_complete))
+    # 登录子进程是独立进程，需显式传入超时（主进程 settings 单例无法跨进程共享）
+    # settings 已由 settings_store 在启动/更新时回写，直接读即可
+    login_timeouts = {
+        "goto": settings.PUBLISH_TIMEOUT_GOTO,
+        "login_scan": settings.PUBLISH_TIMEOUT_LOGIN_SCAN,
+        "selector": settings.PUBLISH_TIMEOUT_SELECTOR,
+    }
+    asyncio.create_task(start_login_worker(platform, account, on_complete=_on_complete,
+                                           timeouts=login_timeouts))
 
     return {"message": f"已启动 {platform} 登录流程，请在弹出的浏览器中扫码", "account": account}
 

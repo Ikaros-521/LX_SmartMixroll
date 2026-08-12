@@ -32,7 +32,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import agent, bili_publish, clips, jobs, media, mix, pipelines, publish, songs, system, templates, wallpapers
+from app.api.routes import agent, bili_publish, clips, jobs, media, mix, pipelines, publish, settings as settings_route, songs, system, templates, wallpapers
 from app.core.config import settings
 from app.core.logging import get_logger, setup_logging
 from app.db import close_db, init_db
@@ -47,6 +47,15 @@ async def lifespan(app: FastAPI):
 
     await init_db()
     logger.info("数据库就绪")
+
+    # 初始化/加载应用设置（app_settings 单行表），回写到 settings 单例
+    # 使码率/无头/超时等即时以 DB 值生效（覆盖 .env 默认）
+    try:
+        from app.services.settings_store import ensure_settings_row
+        await ensure_settings_row()
+        logger.info("应用设置已加载")
+    except Exception as e:
+        logger.warning("加载应用设置失败，沿用 .env 默认: %s", e)
 
     register_default_tasks()
 
@@ -173,6 +182,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router, prefix=prefix)
     app.include_router(media.router, prefix=prefix)
     app.include_router(system.router, prefix=prefix)
+    app.include_router(settings_route.router, prefix=prefix)
 
     @app.get("/health", tags=["meta"])
     async def health() -> dict:

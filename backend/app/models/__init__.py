@@ -1,5 +1,6 @@
 """所有 ORM 模型。导入此包即可让 SQLAlchemy metadata 感知全部表。"""
 from app.models.agent import AgentMessage, AgentSession, VideoProgram
+from app.models.app_settings import GLOBAL_SETTINGS_ID, AppSetting
 from app.models.clip import Clip
 from app.models.job import (
     JOB_AGENT,
@@ -31,6 +32,8 @@ __all__ = [
     "AgentMessage",
     "AgentSession",
     "VideoProgram",
+    "GLOBAL_SETTINGS_ID",
+    "AppSetting",
     "Song",
     "Wallpaper",
     "Template",

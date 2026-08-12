@@ -241,11 +241,20 @@ async def publish_task(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         await s.refresh(pub_task)
         pub_task_id = pub_task.id
 
+    # 从 settings 单例取超时（settings_store 启动/更新时已回写 DB 值）
+    timeouts = {
+        "goto": settings.PUBLISH_TIMEOUT_GOTO,
+        "login_scan": settings.PUBLISH_TIMEOUT_LOGIN_SCAN,
+        "upload": settings.PUBLISH_TIMEOUT_UPLOAD,
+        "publish_btn": settings.PUBLISH_TIMEOUT_PUBLISH_BTN,
+        "selector": settings.PUBLISH_TIMEOUT_SELECTOR,
+    }
     payload_obj = PublishTaskPayload(
         task_id=pub_task_id,
         video_path=video_path,
         items=[item],
         headless=headless,
+        timeouts=timeouts,
     )
 
     # 进度/完成回调：worker stdout → task_manager 进度 + PublishTask 落库

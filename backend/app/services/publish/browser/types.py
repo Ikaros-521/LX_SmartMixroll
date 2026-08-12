@@ -78,6 +78,9 @@ class PublishTaskPayload:
     items: list[PublishItem]            # 要发布的平台列表
     # 是否无头模式（true=后台无界面，false=显示浏览器窗口便于排查/手动兜底）
     headless: bool = True
+    # 各阶段超时（秒）。空 dict 时 worker 用 generic.py 内的兜底默认值。
+    # key: goto / login_scan / upload / publish_btn / selector
+    timeouts: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +88,7 @@ class PublishTaskPayload:
             "video_path": self.video_path,
             "items": [it.to_dict() for it in self.items],
             "headless": self.headless,
+            "timeouts": dict(self.timeouts or {}),
         }
 
     @classmethod
@@ -94,6 +98,8 @@ class PublishTaskPayload:
             video_path=d["video_path"],
             items=[PublishItem.from_dict(it) for it in d.get("items", [])],
             headless=bool(d.get("headless", True)),
+            # 兼容旧 task.json（无 timeouts 字段）→ 空 dict，worker 走默认
+            timeouts=dict(d.get("timeouts", {}) or {}),
         )
 
 

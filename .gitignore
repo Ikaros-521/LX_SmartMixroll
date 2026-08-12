@@ -39,3 +39,4 @@ frontend/.vite/
 .omo/
 backend/data/cookies/
 backend/data/
+.zcode/plans/
