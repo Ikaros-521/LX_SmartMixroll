@@ -4,7 +4,7 @@ import type { Job, JobProgressEvent } from '@/types';
 
 interface JobsState {
   // 正在追踪的任务: job_id -> 最新状态
-  jobs: Record<string, Pick<Job, 'id' | 'type' | 'status' | 'progress' | 'message'>>;
+  jobs: Record<string, Pick<Job, 'id' | 'type' | 'status' | 'progress' | 'message' | 'result'>>;
   // 已连接 SSE
   connected: boolean;
 
@@ -27,10 +27,11 @@ export const useJobsStore = create<JobsState>((set) => ({
           ...s.jobs,
           [ev.job_id]: {
             id: ev.job_id,
-            type: prev?.type ?? '',
+            type: ev.type ?? prev?.type ?? '',
             status: ev.status as Job['status'],
             progress: ev.progress ?? prev?.progress ?? 0,
             message: ev.message ?? prev?.message ?? null,
+            result: ev.result !== undefined ? ev.result : prev?.result ?? null,
           },
         },
       };
@@ -50,6 +51,7 @@ export const useJobsStore = create<JobsState>((set) => ({
             status: j.status,
             progress: j.progress,
             message: j.message,
+            result: j.result ?? null,
           };
         }
       }

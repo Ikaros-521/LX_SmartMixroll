@@ -183,18 +183,25 @@ class TaskManager:
             update_vals["finished_at"] = dt.datetime.utcnow()
 
         async with db_session() as session:
+            # 读 type（广播事件需要，前端按 type 路由自动刷新与结果展示）
+            job = await session.get(Job, job_id)
+            job_type = job.type if job else ""
             await session.execute(
                 sa.update(Job).where(Job.id == job_id).values(**update_vals)
             )
             await session.commit()
 
-        # 广播
-        await self._broadcast({
+        # 广播（完成态带 result，让前端实时感知跳过/失败计数等）
+        event: dict[str, Any] = {
             "job_id": job_id,
+            "type": job_type,
             "status": status,
             "progress": update_vals.get("progress"),
             "message": message,
-        })
+        }
+        if result is not None:
+            event["result"] = result
+        await self._broadcast(event)
 
     # ---------- 取消 ----------
     async def cancel(self, job_id: str) -> bool:

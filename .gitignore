@@ -38,3 +38,4 @@ frontend/.vite/
 *.log
 .omo/
 backend/data/cookies/
+backend/data/

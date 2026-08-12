@@ -19,6 +19,7 @@ import {
 import { DownloadOutlined, PlayCircleOutlined, MergeCellsOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
+import { RefreshButton } from '@/components/RefreshButton';
 import { songsApi } from '@/api/songs';
 import { mixApi } from '@/api/mix';
 import { systemApi } from '@/api/system';
@@ -191,6 +192,7 @@ export default function ClipsPage() {
           onChange={(v) => { setRatio(v); setPage(1); }}
         />
         <Button type="primary" onClick={() => setRenderOpen(true)}>合成单首</Button>
+        <RefreshButton queryKeys={[['clips']]} />
         <Popconfirm
           title={`确认删除选中的 ${selectedIds.length} 个片段？`}
           onConfirm={() => batchDelMut.mutate(selectedIds)}

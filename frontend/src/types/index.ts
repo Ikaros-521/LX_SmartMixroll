@@ -166,6 +166,7 @@ export interface Job {
   progress: number;
   message: string | null;
   error: string | null;
+  result?: Record<string, unknown> | null;
   created_at: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -180,9 +181,11 @@ export interface Page<T> {
 
 export interface JobProgressEvent {
   job_id: string;
+  type?: string;
   status: string;
   progress: number | null;
   message: string | null;
+  result?: Record<string, unknown> | null;
 }
 
 // ── Agent 编排（会话式）──
