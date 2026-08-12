@@ -21,6 +21,7 @@ import { EditOutlined, InboxOutlined, FolderOpenOutlined } from '@ant-design/ico
 import type { UploadFile } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { wallpapersApi } from '@/api/wallpapers';
+import { RefreshButton } from '@/components/RefreshButton';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import type { Wallpaper, MaterialMeta } from '@/types';
@@ -253,6 +254,7 @@ export default function WallpapersPage() {
           在线搜索素材
         </Button>
         <Button onClick={() => { setImportOpen(true); setImportTab('upload'); }}>导入本地</Button>
+        <RefreshButton queryKeys={[['wallpapers']]} />
         <Popconfirm
           title={`确认删除选中的 ${selectedWallpaperIds.length} 个素材？`}
           onConfirm={() => batchDelMut.mutate(selectedWallpaperIds)}

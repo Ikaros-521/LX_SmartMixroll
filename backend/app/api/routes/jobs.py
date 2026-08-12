@@ -21,6 +21,12 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 def _to_summary(job: Job) -> dict:
+    result = None
+    if job.result_json:
+        try:
+            result = json.loads(job.result_json)
+        except (ValueError, TypeError):
+            result = None
     return {
         "id": job.id,
         "type": job.type,
@@ -28,6 +34,7 @@ def _to_summary(job: Job) -> dict:
         "progress": job.progress,
         "message": job.message,
         "error": job.error,
+        "result": result,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,

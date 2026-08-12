@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
+import { RefreshButton } from '@/components/RefreshButton';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import SortableClipList from '@/components/SortableClipList';
@@ -171,6 +172,7 @@ export default function MixPage() {
     <div>
       <Space className="page-toolbar">
         <Button type="primary" onClick={() => setCreateOpen(true)}>新建混排项目</Button>
+        <RefreshButton queryKeys={[['mix']]} />
         <Typography.Text type="secondary">
           把多个片段按规则（风格/歌手/热度筛选 + 排序）编排，拼接成一个长视频，支持转场效果。
         </Typography.Text>

@@ -26,6 +26,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { pipelinesApi, type Pipeline, type PipelineConfig } from '@/api/pipelines';
+import { RefreshButton } from '@/components/RefreshButton';
 import { useJobsStore } from '@/stores/jobsStore';
 
 export default function PipelinesPage() {
@@ -126,6 +127,7 @@ export default function PipelinesPage() {
         <Typography.Text type="secondary">
           一键完成：搜索下载 → 批量合成 → 自动混排 → 输出长视频
         </Typography.Text>
+        <RefreshButton queryKeys={[['pipelines']]} />
       </Space>
 
       <Row gutter={[16, 16]}>
@@ -229,7 +231,7 @@ export default function PipelinesPage() {
             </Form.Item>
           </Space>
           <Form.Item name="source" label="音乐源">
-            <Select options={[{ value: 'netease', label: '网易云' }]} />
+            <Select options={[{ value: 'netease', label: '网易云' }, { value: 'kuwo', label: '酷我' }]} />
           </Form.Item>
 
           <Typography.Title level={5}>② 合成</Typography.Title>

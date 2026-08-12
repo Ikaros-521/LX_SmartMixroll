@@ -8,8 +8,9 @@ from app.services.providers.base import (
     register_provider,
 )
 
-# 导入各 provider 模块触发自动注册（netease 已可用，其它按需）
+# 导入各 provider 模块触发自动注册（netease / kuwo 已可用，其它按需）
 from app.services.providers import netease  # noqa: F401
+from app.services.providers import kuwo  # noqa: F401
 
 __all__ = [
     "MusicProvider",

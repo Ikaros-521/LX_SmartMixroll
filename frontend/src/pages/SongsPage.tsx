@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Button,
   Form,
@@ -25,11 +25,20 @@ import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
+import { RefreshButton } from '@/components/RefreshButton';
 import type { Song, SongMeta } from '@/types';
+
+// 音乐源中文名映射（来源 Tag / 筛选展示复用）
+const SOURCE_LABELS: Record<string, string> = {
+  netease: '网易云',
+  kuwo: '酷我',
+  local: '本地',
+  ytdlp: 'yt-dlp',
+};
 
 export default function SongsPage() {
   const qc = useQueryClient();
-  const { message } = App.useApp();
+  const { message, notification } = App.useApp();
   const [filters, setFilters] = useState<{ keyword?: string; source?: string; status?: string }>({});
   const [page, setPage] = useState(1);
 
@@ -194,6 +203,35 @@ export default function SongsPage() {
     }
   };
 
+  // 追踪当前下载任务，完成后弹通知（感知跳过/失败，不必切到任务页看日志）
+  const [downloadJobId, setDownloadJobId] = useState<string | null>(null);
+  const trackedJob = useJobsStore((s) => (downloadJobId ? s.jobs[downloadJobId] : undefined));
+
+  useEffect(() => {
+    if (!trackedJob) return;
+    if (!['success', 'failed', 'interrupted', 'canceled'].includes(trackedJob.status)) return;
+    if (trackedJob.status === 'success') {
+      const r = (trackedJob.result ?? {}) as Record<string, number>;
+      const downloaded = r.downloaded ?? 0;
+      const skipped = r.skipped ?? 0;
+      const failed = r.failed ?? 0;
+      const hasIssue = failed > 0;
+      notification[hasIssue ? 'warning' : 'success']({
+        message: `下载完成：✓${downloaded} 成功 · ${skipped} 跳过 · ${failed} 失败`,
+        description: hasIssue
+          ? '失败项可能为付费/无版权，可在列表查看「错误」状态，或改用网易云源重试'
+          : undefined,
+        duration: hasIssue ? 0 : 4.5,
+      });
+    } else {
+      notification.error({
+        message: '下载任务未成功',
+        description: trackedJob.message || undefined,
+      });
+    }
+    setDownloadJobId(null);
+  }, [trackedJob, notification]);
+
   // 阶段2：下载选中
   const downloadBatchMut = useMutation({
     mutationFn: () => {
@@ -203,7 +241,8 @@ export default function SongsPage() {
       return songsApi.downloadBatch(selected);
     },
     onSuccess: (res) => {
-      message.success(`已提交下载任务: ${res.job_id.slice(0, 8)}…，下载完成后自动显示`);
+      message.success(`已提交下载任务: ${res.job_id.slice(0, 8)}…`);
+      setDownloadJobId(res.job_id);
       setSearchOpen(false);
       setSearchKw('');
       setSearchResults([]);
@@ -345,6 +384,7 @@ export default function SongsPage() {
           style={{ width: 120 }}
           options={[
             { value: 'netease', label: '网易云' },
+            { value: 'kuwo', label: '酷我' },
             { value: 'local', label: '本地' },
             { value: 'ytdlp', label: 'yt-dlp' },
           ]}
@@ -353,6 +393,7 @@ export default function SongsPage() {
         <Button type="primary" onClick={handleOpenSearch}>
           搜索/爬取
         </Button>
+        <RefreshButton queryKeys={[['songs']]} />
         <Button onClick={() => setImportOpen(true)}>导入本地</Button>
         <Button
           disabled={selectedSongIds.length === 0}
@@ -423,7 +464,7 @@ export default function SongsPage() {
             ),
           },
           { title: '歌手', dataIndex: 'artist', width: 140 },
-          { title: '来源', dataIndex: 'source', width: 90, render: (s) => <Tag>{s}</Tag> },
+          { title: '来源', dataIndex: 'source', width: 90, render: (s) => <Tag>{SOURCE_LABELS[s] || s}</Tag> },
           { title: '风格', dataIndex: 'style', width: 100 },
           { title: '主题', dataIndex: 'theme', width: 100 },
           {
@@ -534,6 +575,7 @@ export default function SongsPage() {
               style={{ width: '100%' }}
               options={[
                 { value: 'netease', label: '网易云（在线搜索）' },
+                { value: 'kuwo', label: '酷我音乐（在线搜索）' },
               ]}
             />
             <Tag color="warning">⚠️ 仅限个人使用，公开分发需版权授权</Tag>
@@ -541,7 +583,8 @@ export default function SongsPage() {
               ℹ️ 搜索后可在结果中选择需要下载的歌曲
             </Typography.Text>
 
-            {/* 网易云登录 */}
+            {/* 网易云登录（仅 netease 源；酷我免登录） */}
+            {searchSrc === 'netease' && (
             <div
               style={{
                 borderTop: '1px solid #f0f0f0',
@@ -629,6 +672,21 @@ export default function SongsPage() {
                 </div>
               )}
             </div>
+            )}
+            {searchSrc === 'kuwo' && (
+              <Typography.Text
+                type="secondary"
+                style={{
+                  fontSize: 12,
+                  borderTop: '1px solid #f0f0f0',
+                  paddingTop: 12,
+                  marginTop: 4,
+                  display: 'block',
+                }}
+              >
+                🎵 酷我音乐免登录，标「免费」的歌曲可直接下载完整音频；「付费」歌曲请改用网易云源
+              </Typography.Text>
+            )}
           </Space>
         ) : (
           <div>
@@ -688,6 +746,14 @@ export default function SongsPage() {
                     r.duration
                       ? `${Math.floor(r.duration / 60)}:${String(Math.round(r.duration % 60)).padStart(2, '0')}`
                       : '-',
+                },
+                {
+                  title: '类型', width: 70,
+                  render: (_: any, r: SongMeta) => {
+                    if (r.tags?.includes('free')) return <Tag color="green">免费</Tag>;
+                    if (r.tags?.includes('pay')) return <Tag color="orange">付费</Tag>;
+                    return <Typography.Text type="secondary" style={{ fontSize: 12 }}>-</Typography.Text>;
+                  },
                 },
                 {
                   title: '热度', dataIndex: 'heat', width: 60,
