@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     NETEASE_API_ENABLED: bool = True
     # 网易云 Cookie 持久化路径（登录后自动保存，重启后自动加载）
     NETEASE_COOKIE_PATH: str = "data/netease_cookie.json"
+    # 网易云音频质量等级（登录后生效，拿不到时自动逐级回退）：
+    #   standard=128k / higher=192k / exhigh=320k / lossless=FLAC无损 / hires=Hi-Res
+    # 无损及以上需要 VIP 账号；默认 320k 为非 VIP 可拿到的最高音质
+    NETEASE_AUDIO_LEVEL: str = "exhigh"
     # yt-dlp 兜底
     YTDLP_ENABLED: bool = True
     # 本地导入始终可用

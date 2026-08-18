@@ -36,6 +36,11 @@ DEFAULT_HEADERS = {
 # 请求超时
 TIMEOUT = 15.0
 
+# 音频质量等级（网易云 level 参数），从高到低：
+#   hires=Hi-Res / lossless=FLAC无损 / exhigh=320k / higher=192k / standard=128k
+# 请求等级拿不到（如无损需 VIP）时，按此顺序逐级回退
+_LEVEL_LADDER = ["hires", "lossless", "exhigh", "higher", "standard"]
+
 
 class NeteaseProvider:
     """网易云 Provider（纯 httpx，无外部服务依赖）。
@@ -325,33 +330,54 @@ class NeteaseProvider:
         """获取音频试听/下载 URL。
 
         策略：
-        1. 先用公开直链（无需登录，免费歌曲可直接播放 128kbps）
-        2. 已登录时用 API 获取高品质 URL（VIP 歌曲也能拿到）
+        1. 已登录时按 NETEASE_AUDIO_LEVEL 配置的等级请求（拿不到自动逐级回退）
+        2. 都拿不到时退回公开直链（免费歌曲 128kbps，无需登录）
 
         直链格式：https://music.163.com/song/media/outer/url?id={id}.mp3
         """
-        # 如果已登录，优先用 API 获取高品质 URL
+        info = await self._get_audio_url_best(song_id)
+        return info[0] if info else None
+
+    def _level_chain(self) -> list[str]:
+        """从配置等级开始的逐级回退序列。"""
+        want = settings.NETEASE_AUDIO_LEVEL
+        if want in _LEVEL_LADDER:
+            return _LEVEL_LADDER[_LEVEL_LADDER.index(want):]
+        logger.warning("无效的 NETEASE_AUDIO_LEVEL=%s，回退到 exhigh", want)
+        return _LEVEL_LADDER[2:]
+
+    async def _get_audio_url_best(self, song_id: str) -> Optional[tuple[str, str]]:
+        """按配置等级（含逐级回退）获取音频。
+
+        返回 (url, ext)，ext 为实际音频格式（mp3/flac），用于落盘扩展名。
+        """
         if self.is_logged_in:
-            url = await self._get_audio_url_api(song_id)
-            if url:
-                return url
-
+            for level in self._level_chain():
+                info = await self._get_audio_url_api(song_id, level)
+                if info:
+                    ext = info.get("type") or "mp3"
+                    logger.info("获取音频: id=%s level=%s br=%s type=%s",
+                                song_id, level, info.get("br"), ext)
+                    return info["url"], ext
         # 公开直链：免费歌曲都可以直接播放（128kbps，无需登录）
-        direct_url = f"https://music.163.com/song/media/outer/url?id={song_id}.mp3"
         logger.debug("使用公开直链: id=%s", song_id)
-        return direct_url
+        return f"https://music.163.com/song/media/outer/url?id={song_id}.mp3", "mp3"
 
-    async def _get_audio_url_api(self, song_id: str) -> Optional[str]:
-        """通过 API 获取音频 URL（需登录，支持 VIP 歌曲）。"""
+    async def _get_audio_url_api(self, song_id: str, level: str) -> Optional[dict]:
+        """通过 API 获取指定等级的音频 URL（需登录，支持 VIP 歌曲）。
+
+        返回接口 data 中的首项（含 url/type/br/fee），无可用 URL 时返回 None。
+        """
         cli = await self._get_client()
+        encode_type = "flac" if level in ("lossless", "hires") else "mp3"
         try:
             r = await cli.get(
                 "/api/song/enhance/player/url/v1",
-                params={"ids": f"[{song_id}]", "level": "higher", "encodeType": "mp3"},
+                params={"ids": f"[{song_id}]", "level": level, "encodeType": encode_type},
             )
             data = r.json()
         except Exception as e:
-            logger.warning("API获取音频URL失败 id=%s: %s", song_id, e)
+            logger.warning("API获取音频URL失败 id=%s level=%s: %s", song_id, level, e)
             return None
 
         if data.get("code") != 200:
@@ -359,13 +385,12 @@ class NeteaseProvider:
         urls = data.get("data") or []
         if not urls:
             return None
-        url = urls[0].get("url")
-        fee = urls[0].get("fee", 0)
-        if url:
-            br = urls[0].get("br", 0)
-            logger.info("API获取音频URL: id=%s fee=%s br=%s", song_id, fee, br)
-            return url
-        return None
+        item = urls[0]
+        # url 为空 = 该等级无权限/无资源（如无损需 VIP），交给上层降级
+        if not item.get("url"):
+            logger.debug("等级 %s 无可用URL: id=%s fee=%s", level, song_id, item.get("fee"))
+            return None
+        return item
 
     # ---------- 下载 ----------
     async def download(self, meta: SongMeta, dest_dir: str) -> DownloadResult:
@@ -377,11 +402,12 @@ class NeteaseProvider:
         # 安全文件名
         safe_title = "".join(c for c in meta.title if c not in '<>:"/\\|?*')[:60] or song_id
 
-        # 1. 下载音频
+        # 1. 下载音频（ext 为实际格式：mp3 / flac 无损）
         audio_path: Optional[str] = None
-        url = await self.get_audio_url(song_id)
-        if url:
-            audio_path = str(dest / f"{safe_title}.mp3")
+        resolved = await self._get_audio_url_best(song_id)
+        if resolved:
+            url, ext = resolved
+            audio_path = str(dest / f"{safe_title}.{ext}")
             ok = await self._download_file(url, audio_path)
             if not ok:
                 audio_path = None
