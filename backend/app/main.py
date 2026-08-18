@@ -74,14 +74,58 @@ async def lifespan(app: FastAPI):
     if n:
         logger.warning("恢复 %d 个中断任务标记", n)
 
-    # 确保至少有一个默认模板（首次启动种子数据）
+    # 确保种子模板（首次启动写入）
     await _ensure_default_template()
+    await _ensure_jp_template()
 
     logger.info("=== 启动完成，API: http://localhost:8000/docs ===")
     yield
 
     logger.info("=== 关闭中 ===")
     await close_db()
+
+
+def _default_layout() -> dict:
+    """默认双宽高比 layout（标题/字幕/进度条位置），默认与日语模板共用。"""
+    return {
+        "16:9": {
+            "resolution": [1920, 1080],
+            "title": {"x": 60, "y": 60, "fontsize": 48, "color": "white"},
+            "subtitle": {
+                "x": 960, "y": 900, "anchor": "center",
+                "fontsize": 56, "color": "white",
+                "outline_color": "black", "outline_width": 2,
+            },
+            "progress_bar": {"x": 0, "y": 1070, "h": 10, "color": "0x66ccff"},
+        },
+        "9:16": {
+            "resolution": [1080, 1920],
+            "title": {"x": 60, "y": 80, "fontsize": 44, "color": "white"},
+            "subtitle": {
+                "x": 540, "y": 1620, "anchor": "center",
+                "fontsize": 52, "color": "white",
+                "outline_color": "black", "outline_width": 2,
+            },
+            "progress_bar": {"x": 0, "y": 1900, "h": 10, "color": "0x66ccff"},
+        },
+    }
+
+
+# 简单 ASS 模板（逐行高亮）。实际渲染由 ass_builder 构建，此处为模板留档
+_ASS_TPL = (
+    "[Script Info]\n"
+    "ScriptType: v4.00+\n"
+    "PlayResX: {{resx}}\nPlayResY: {{resy}}\n\n"
+    "[V4+ Styles]\n"
+    "Format: Name, Fontname, Fontsize, PrimaryColour, BackColour, "
+    "Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
+    "Style: Default,{{fontname}},{{fontsize}},&H00FFFFFF,&H80000000,"
+    "1,0,1,{{outline}},0,{{alignment}},40,40,40\n\n"
+    "[Events]\n"
+    "{% for line in lines %}"
+    "Dialogue: 0,{{line.start}},{{line.end}},Default,,0,0,0,,{{line.text}}\n"
+    "{% endfor %}"
+)
 
 
 async def _ensure_default_template() -> None:
@@ -100,57 +144,62 @@ async def _ensure_default_template() -> None:
         if exists:
             return
 
-        default_layout = {
-            "16:9": {
-                "resolution": [1920, 1080],
-                "title": {"x": 60, "y": 60, "fontsize": 48, "color": "white"},
-                "subtitle": {
-                    "x": 960, "y": 900, "anchor": "center",
-                    "fontsize": 56, "color": "white",
-                    "outline_color": "black", "outline_width": 2,
-                },
-                "progress_bar": {"x": 0, "y": 1070, "h": 10, "color": "0x66ccff"},
-            },
-            "9:16": {
-                "resolution": [1080, 1920],
-                "title": {"x": 60, "y": 80, "fontsize": 44, "color": "white"},
-                "subtitle": {
-                    "x": 540, "y": 1620, "anchor": "center",
-                    "fontsize": 52, "color": "white",
-                    "outline_color": "black", "outline_width": 2,
-                },
-                "progress_bar": {"x": 0, "y": 1900, "h": 10, "color": "0x66ccff"},
-            },
-        }
-
-        # 简单 ASS 模板（逐行高亮）。阶段1会被 ass_builder 真正实现替换
-        ass_tpl = (
-            "[Script Info]\n"
-            "ScriptType: v4.00+\n"
-            "PlayResX: {{resx}}\nPlayResY: {{resy}}\n\n"
-            "[V4+ Styles]\n"
-            "Format: Name, Fontname, Fontsize, PrimaryColour, BackColour, "
-            "Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
-            "Style: Default,{{fontname}},{{fontsize}},&H00FFFFFF,&H80000000,"
-            "1,0,1,{{outline}},0,{{alignment}},40,40,40\n\n"
-            "[Events]\n"
-            "{% for line in lines %}"
-            "Dialogue: 0,{{line.start}},{{line.end}},Default,,0,0,0,,{{line.text}}\n"
-            "{% endfor %}"
-        )
-
         t = Template(
             name="默认模板",
             description="逐行高亮字幕 + 标题 + 进度条，支持 16:9 与 9:16",
             ratios=json.dumps(["16:9", "9:16"]),
-            layout_json=json.dumps(default_layout, ensure_ascii=False),
-            ass_template=ass_tpl,
+            layout_json=json.dumps(_default_layout(), ensure_ascii=False),
+            ass_template=_ASS_TPL,
             transitions_json=json.dumps({"type": "fade", "duration": 0.5}),
             is_default=True,
         )
         session.add(t)
         await session.commit()
         get_logger("app").info("已创建默认模板")
+
+
+async def _ensure_jp_template() -> None:
+    """首次启动塞入日语模板（Noto Serif JP，锁定日语字体）。"""
+    import json
+
+    from sqlalchemy import select
+
+    from app.core.config import settings
+    from app.db import db_session
+    from app.models import Template
+
+    async with db_session() as session:
+        exists = (
+            await session.execute(select(Template).where(Template.name == "日语模板"))
+        ).scalar_one_or_none()
+        if exists:
+            return
+
+        # layout 顶层 font 键锁定字体：渲染时字幕/标题均用日语字体，
+        # 完整覆盖平/片假名与日文汉字（视觉样式与默认模板一致）。
+        layout = {
+            "font": {
+                "family": settings.JP_FONT_FAMILY,
+                "file": settings.JP_FONT_FILE,
+            },
+            **_default_layout(),
+        }
+
+        t = Template(
+            name="日语模板",
+            description=(
+                "日语歌曲模板：Noto Serif JP 字体，完整假名/汉字支持，"
+                "16:9 与 9:16（样式与默认模板一致）"
+            ),
+            ratios=json.dumps(["16:9", "9:16"]),
+            layout_json=json.dumps(layout, ensure_ascii=False),
+            ass_template=_ASS_TPL,
+            transitions_json=json.dumps({"type": "fade", "duration": 0.5}),
+            is_default=False,
+        )
+        session.add(t)
+        await session.commit()
+        get_logger("app").info("已创建日语模板")
 
 
 def create_app() -> FastAPI:

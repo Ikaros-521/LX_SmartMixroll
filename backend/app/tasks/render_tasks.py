@@ -213,7 +213,43 @@ async def _do_render(
             mode = "full"
             chorus_range = None
 
-    # 6. 合成
+    # 6. 字幕样式：模板 font 配置优先（如日语模板锁定日语字体）；
+    #    模板未指定字体时，标题/歌词含假名则自动回退日语字体，
+    #    避免日语歌曲用中文字体渲染假名出现豆腐块。
+    import json as _json
+    from app.core.config import settings as _settings
+    from app.services.render.compose import style_from_layout
+    from app.services.render.fonts import contains_kana
+
+    style, font_explicit = style_from_layout(None, ratio)
+    tpl_id = payload.get("template_id")
+    if tpl_id:
+        async with db_session() as s:
+            tpl = await s.get(Template, tpl_id)
+        if tpl:
+            try:
+                layout = _json.loads(tpl.layout_json or "{}")
+            except (ValueError, TypeError):
+                layout = {}
+            style, font_explicit = style_from_layout(layout, ratio)
+            if font_explicit:
+                logger.info(
+                    "[render_clip %s] 模板「%s」指定字体: %s",
+                    job_id, tpl.name, style.fontname,
+                )
+
+    if not font_explicit:
+        sample = f"{title} {artist}"
+        if lyrics:
+            sample += " " + " ".join(ln.text for ln in lyrics.lines[:50])
+        if contains_kana(sample):
+            style.fontname = _settings.JP_FONT_FAMILY
+            logger.info(
+                "[render_clip %s] 检测到假名，自动使用日语字体: %s",
+                job_id, style.fontname,
+            )
+
+    # 7. 合成
     await task_manager.update_progress(job_id, 0.12, "开始合成")
     compose_input = ComposeInput(
         audio_path=audio_path,
@@ -225,6 +261,7 @@ async def _do_render(
         ratio=ratio,
         mode=mode,
         chorus_range=chorus_range,
+        style=style,
     )
     res = await compose_clip(compose_input, out_path, on_progress=on_progress)
     if not res.success:
@@ -232,7 +269,7 @@ async def _do_render(
 
     await task_manager.update_progress(job_id, 0.98, "生成缩略图")
 
-    # 6. 生成缩略图（取第 2 秒）
+    # 8. 生成缩略图（取第 2 秒）
     thumb_path = None
     try:
         from app.tasks.ffmpeg import run_ffmpeg

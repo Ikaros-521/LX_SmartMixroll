@@ -19,6 +19,7 @@ from typing import Optional
 from app.core.config import media_subdir, settings
 from app.core.logging import get_logger
 from app.services.render.ass_builder import SubtitleStyle, build_ass
+from app.services.render.fonts import font_file_for
 from app.services.render.lyrics import ParsedLyrics, parse_lrc_file
 from app.services.render.wallpaper import RESOLUTIONS, prepare_background
 from app.tasks.ffmpeg import probe_duration, run_ffmpeg
@@ -51,11 +52,12 @@ class ComposeResult:
     error: Optional[str] = None
 
 
-# 标题/歌手字体（飞花宋体 FlyFlowerSong，SIL OFL 1.1 免费可商用）。
-# drawtext 用 fontfile 绝对路径，因此跨平台无需在系统安装字体。
+# 标题/歌手 drawtext 用 fontfile 绝对路径，跨平台无需在系统安装字体。
+# 字体文件跟随字幕样式的 fontname 动态解析（中文/日语字体均自带免费可商用）。
 # 注意 ffmpeg drawtext 的 fontfile 里冒号要转义（"C\:/..."）。
-_FONT_FILE = settings.fonts_dir / settings.DEFAULT_FONT_FILE
-_FONT_FOR_DRAWTEXT = str(_FONT_FILE).replace("\\", "/").replace(":", r"\:")
+def _drawtext_font(family: str | None) -> str:
+    p = font_file_for(family)
+    return str(p).replace("\\", "/").replace(":", r"\:")
 
 
 async def compose_clip(
@@ -134,20 +136,20 @@ async def compose_clip(
         f"subtitles='{ass_path_escaped}':fontsdir='{fontsdir_escaped}'"
     )
 
-    # 标题（左上角）
+    # 标题（左上角）。字体与字幕样式一致（如日语模板/日语歌词时用日语字体）
     title_text = _escape_drawtext(inp.title or "")
     artist_text = _escape_drawtext(inp.artist or "")
     if title_text:
         # 标题 + 歌师，半透明白色
         title_y = 40
         vf_parts.append(
-            f"drawtext=fontfile='{_FONT_FOR_DRAWTEXT}':text='{title_text}':"
+            f"drawtext=fontfile='{_drawtext_font(style.fontname)}':text='{title_text}':"
             f"x=50:y={title_y}:fontsize=42:fontcolor=white@0.92:"
             f"shadowx=1:shadowy=1:shadowcolor=black@0.6"
         )
         if artist_text:
             vf_parts.append(
-                f"drawtext=fontfile='{_FONT_FOR_DRAWTEXT}':text='{artist_text}':"
+                f"drawtext=fontfile='{_drawtext_font(style.fontname)}':text='{artist_text}':"
                 f"x=50:y={title_y + 56}:fontsize=28:fontcolor=white@0.7"
             )
 
@@ -228,6 +230,28 @@ def _default_style(ratio: str) -> SubtitleStyle:
         shadow=3.0,
         bold=-1,
     )
+
+
+def style_from_layout(layout: dict | None, ratio: str) -> tuple[SubtitleStyle, bool]:
+    """从模板 layout_json 构建字幕样式。
+
+    识别顶层 "font": {"family": ...} → 字体家族（如日语模板指定 Noto Serif JP）。
+    字号等其余样式仍由 _default_style 权威决定（模板字号尚未接线，
+    避免改变既有默认模板的渲染效果）。
+
+    返回 (样式, 是否显式指定字体)。font_explicit=True 表示模板锁定了
+    字体（如日语模板），调用方不应再对其做语言自动回退。
+    """
+    style = _default_style(ratio)
+    layout = layout or {}
+    font_explicit = False
+
+    font_cfg = layout.get("font") or {}
+    if isinstance(font_cfg, dict) and (font_cfg.get("family") or "").strip():
+        style.fontname = font_cfg["family"].strip()
+        font_explicit = True
+
+    return style, font_explicit
 
 
 def _escape_filter_path(path) -> str:

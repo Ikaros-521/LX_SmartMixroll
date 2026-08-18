@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from app.core.config import media_subdir, settings
 from app.core.logging import get_logger
 from app.models import Clip, MixProject, Song
+from app.services.render.fonts import contains_kana, font_file_for
 from app.tasks.ffmpeg import run_ffmpeg
 
 logger = get_logger(__name__)
@@ -116,14 +117,11 @@ async def _shot_at_async(
     return res.success and out_path.exists()
 
 
-def _load_font(size: int) -> ImageFont.FreeTypeFont:
-    """加载飞花宋体；失败则回退到 PIL 默认字体。"""
-    font_file = settings.fonts_dir / settings.DEFAULT_FONT_FILE
-    try:
-        return ImageFont.truetype(str(font_file), size)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("加载字体失败，回退默认字体: %s (%s)", font_file, e)
-        return ImageFont.load_default()
+def _font_path_for(text: str) -> Path:
+    """按文本语言选字体：含假名（日语）用日语字体，否则默认中文字体。"""
+    if contains_kana(text):
+        return font_file_for(settings.JP_FONT_FAMILY)
+    return font_file_for(None)
 
 
 def _fit_font(
@@ -193,9 +191,8 @@ def _paste_cell(
     photo: Image.Image,
     cell_box: tuple[int, int, int, int],   # (x0, y0, x1, y1)
     title: str,
-    font_path: Path,
 ) -> None:
-    """把一张截图 scale+crop 填进 cell_box，再画歌名。"""
+    """把一张截图 scale+crop 填进 cell_box，再画歌名（按歌名语言选字体）。"""
     x0, y0, x1, y1 = cell_box
     cw, ch = x1 - x0, y1 - y0
     if cw <= 1 or ch <= 1:
@@ -221,7 +218,7 @@ def _paste_cell(
     cx = x0 + cw // 2
     cy = y0 + ch // 2
     draw = ImageDraw.Draw(canvas)
-    font = _fit_font(draw, title, font_path, int(cw * 0.85), int(ch * 0.28), max_size=max(24, ch // 3))
+    font = _fit_font(draw, title, _font_path_for(title), int(cw * 0.85), int(ch * 0.28), max_size=max(24, ch // 3))
     _draw_text_with_outline(draw, (cx, cy), title, font)
 
 
@@ -251,7 +248,6 @@ def _build_cover(
     cell_h = (h - gap * (rows - 1)) // rows
 
     canvas = Image.new("RGB", (w, h), BG_COLOR)
-    font_path = settings.fonts_dir / settings.DEFAULT_FONT_FILE
 
     idx = 0
     for r in range(rows):
@@ -268,7 +264,7 @@ def _build_cover(
                 except Exception as e:  # noqa: BLE001
                     logger.warning("打开截图失败 %s: %s", shots[idx], e)
                     photo = Image.new("RGB", (cell_w, cell_h), BG_COLOR)
-                _paste_cell(canvas, photo, cell_box, titles[idx] if idx < len(titles) else "", font_path)
+                _paste_cell(canvas, photo, cell_box, titles[idx] if idx < len(titles) else "")
             else:
                 # 空格：深色背景 + 项目名（小字居中）
                 draw = ImageDraw.Draw(canvas)
@@ -277,7 +273,7 @@ def _build_cover(
                     cx = x0 + cell_w // 2
                     cy = y0 + cell_h // 2
                     font = _fit_font(
-                        draw, project_name, font_path,
+                        draw, project_name, _font_path_for(project_name),
                         int(cell_w * 0.7), int(cell_h * 0.2), max_size=max(18, cell_h // 5),
                     )
                     _draw_text_with_outline(

@@ -157,3 +157,44 @@ def test_build_ass_cleans_edge_punct(tmp_path):
             text_part = line.split(",,", 1)[-1]
             assert not text_part.startswith("，") and not text_part.startswith(",")
             assert not text_part.endswith("，") and not text_part.endswith(",")
+
+
+# ---------- 日语支持：shift_jis 编码回退 ----------
+
+def test_parse_lrc_file_shift_jis(tmp_path):
+    """Shift-JIS 编码的日语 LRC 应正确解码（日语 LRC 常见编码）。"""
+    from app.services.render.lyrics import parse_lrc_file
+
+    lrc = "[ti:テスト曲]\n[00:01.00]さくらさくら\n[00:03.00]野山も森も\n"
+    f = tmp_path / "jp.lrc"
+    f.write_bytes(lrc.encode("shift_jis"))
+
+    p = parse_lrc_file(str(f))
+    assert p.title == "テスト曲"
+    assert p.lines[0].text == "さくらさくら"
+    assert p.lines[1].text == "野山も森も"
+
+
+def test_parse_lrc_file_gbk_still_works(tmp_path):
+    """中文 GBK 编码 LRC 不应被 shift_jis 抢先误解码成乱码假名。"""
+    from app.services.render.lyrics import parse_lrc_file
+
+    lrc = "[ti:测试歌曲]\n[00:01.00]第一行歌词\n[00:03.50]第二行歌词\n"
+    f = tmp_path / "cn.lrc"
+    f.write_bytes(lrc.encode("gbk"))
+
+    p = parse_lrc_file(str(f))
+    assert p.title == "测试歌曲"
+    assert p.lines[0].text == "第一行歌词"
+
+
+def test_parse_lrc_file_utf8_japanese(tmp_path):
+    """UTF-8 日语 LRC 优先按 utf-8 解码（不经过 shift_jis 分支）。"""
+    from app.services.render.lyrics import parse_lrc_file
+
+    lrc = "[ti:テスト曲]\n[00:01.00]君の名は\n"
+    f = tmp_path / "jp_utf8.lrc"
+    f.write_text(lrc, encoding="utf-8")
+
+    p = parse_lrc_file(str(f))
+    assert p.lines[0].text == "君の名は"
