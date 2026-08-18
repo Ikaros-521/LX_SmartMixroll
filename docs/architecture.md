@@ -104,9 +104,11 @@ librosa 算频谱能量峰值 + 副歌常见结构启发式 → 输出 `[start, 
 
 ### Template（模板）
 - `ratios`: 支持的宽高比列表
-- `layout_json`: 各宽高比下标题/字幕/进度条的位置与样式配置
+- `layout_json`: 各宽高比下标题/字幕/进度条的位置与样式配置；顶层可选 `"font": {"family": ...}` 锁定字体（如日语模板指定 Noto Serif JP），渲染时字幕与标题统一使用该字体
 - `ass_template`: ASS 字幕 Jinja2 模板
 - `transitions_json`: 转场配置
+- 内置种子模板：`默认模板`（飞花宋体）、`日语模板`（Noto Serif JP，锁定日语字体）
+- 字体回退：模板未锁定字体时，若歌词/标题含假名（日语）自动使用日语字体（`app/services/render/fonts.py`）；LRC 解码支持 utf-8 / shift_jis / gbk
 
 ### Clip（单首成品）
 song_id + wallpaper_id + template_id + ratio + mode(full/high_chorus) → path + status。

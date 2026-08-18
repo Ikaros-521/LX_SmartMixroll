@@ -169,6 +169,11 @@ class Settings(BaseSettings):
     DEFAULT_FONT_FAMILY: str = "FlyFlowerSong"
     DEFAULT_FONT_FILE: str = "FlyFlowerSong.ttf"
 
+    # 日语字体（Noto Serif JP = 思源宋体日文版，SIL OFL 1.1 免费可商用）。
+    # 完整覆盖平/片假名与日文汉字；歌词/标题含假名或选用日语模板时使用。
+    JP_FONT_FAMILY: str = "Noto Serif JP"
+    JP_FONT_FILE: str = "NotoSerifJP-Regular.otf"
+
     @property
     def cors_origins(self) -> List[str]:
         return [self.FRONTEND_ORIGIN, "http://127.0.0.1:5173"]

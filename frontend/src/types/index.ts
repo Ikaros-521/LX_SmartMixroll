@@ -64,21 +64,31 @@ export interface MaterialMeta {
   theme: string | null;
 }
 
-export interface TemplateLayout {
-  [ratio: string]: {
-    resolution: [number, number];
-    title: { x: number; y: number; fontsize: number; color: string };
-    subtitle: {
-      x: number;
-      y: number;
-      anchor?: string;
-      fontsize: number;
-      color: string;
-      outline_color: string;
-      outline_width: number;
-    };
-    progress_bar: { x: number; y: number; h: number; color: string };
+// 模板字体配置（如日语模板指定 Noto Serif JP）
+export interface TemplateFont {
+  family: string;
+  file?: string;
+}
+
+export interface TemplateRatioLayout {
+  resolution: [number, number];
+  title: { x: number; y: number; fontsize: number; color: string };
+  subtitle: {
+    x: number;
+    y: number;
+    anchor?: string;
+    fontsize: number;
+    color: string;
+    outline_color: string;
+    outline_width: number;
   };
+  progress_bar: { x: number; y: number; h: number; color: string };
+}
+
+export interface TemplateLayout {
+  // 顶层可选 font 键（锁定字体）；其余键为宽高比（"16:9"/"9:16"）
+  font?: TemplateFont;
+  [ratio: string]: TemplateRatioLayout | TemplateFont | undefined;
 }
 
 export interface Template {

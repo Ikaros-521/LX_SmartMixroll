@@ -212,13 +212,33 @@ def parse_lrc(content: str) -> ParsedLyrics:
 
 
 def parse_lrc_file(path: str, encoding: str = "utf-8") -> ParsedLyrics:
-    """从文件读取并解析 LRC。自动尝试 utf-8 / gbk。"""
+    """从文件读取并解析 LRC。自动尝试 utf-8 / shift_jis / gbk。"""
     import os
+
+    from app.services.render.fonts import contains_kana
 
     if not os.path.exists(path):
         return ParsedLyrics(lines=[])
 
-    for enc in (encoding, "utf-8-sig", "utf-8", "gbk", "gb18030"):
+    for enc in (encoding, "utf-8-sig", "utf-8"):
+        try:
+            with open(path, "r", encoding=enc) as f:
+                content = f.read()
+            return parse_lrc(content)
+        except UnicodeDecodeError:
+            continue
+
+    # shift_jis 与 gbk 双字节区高度重叠，直接按顺序解码容易互相解出乱码：
+    # shift_jis 解码成功且确实含假名才认定为日语文本，否则继续尝试 gbk。
+    try:
+        with open(path, "r", encoding="shift_jis") as f:
+            content = f.read()
+        if contains_kana(content):
+            return parse_lrc(content)
+    except (UnicodeDecodeError, OSError):
+        pass
+
+    for enc in ("gbk", "gb18030"):
         try:
             with open(path, "r", encoding=enc) as f:
                 content = f.read()

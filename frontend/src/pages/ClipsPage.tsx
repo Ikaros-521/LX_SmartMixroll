@@ -21,6 +21,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
 import { RefreshButton } from '@/components/RefreshButton';
 import { songsApi } from '@/api/songs';
+import { templatesApi } from '@/api/templates';
 import { mixApi } from '@/api/mix';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
@@ -64,11 +65,18 @@ export default function ClipsPage() {
     enabled: renderOpen,
   });
 
+  const templatesList = useQuery({
+    queryKey: ['templates'],
+    queryFn: templatesApi.list,
+    enabled: renderOpen,
+  });
+
   const renderMut = useMutation({
     mutationFn: (v: {
       song_id: string;
       ratio: '16:9' | '9:16';
       mode: 'full' | 'high_chorus';
+      template_id?: string;
     }) => clipsApi.render({ ...v }),
     onSuccess: (res) => {
       // action: created_new / replaced / reused_ready / reused_busy
@@ -338,6 +346,17 @@ export default function ClipsPage() {
               }))}
               showSearch
               optionFilterProp="label"
+            />
+          </Form.Item>
+          <Form.Item name="template_id" label="模板">
+            <Select
+              placeholder="默认模板（日语歌词自动切日语字体）"
+              loading={templatesList.isLoading}
+              allowClear
+              options={(templatesList.data ?? []).map((t) => ({
+                value: t.id,
+                label: t.is_default ? `${t.name}（默认）` : t.name,
+              }))}
             />
           </Form.Item>
           <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
