@@ -2,6 +2,7 @@ import { api } from './client';
 import type { Clip, Page } from '@/types';
 
 export interface ClipListParams {
+  keyword?: string;
   song_id?: string;
   ratio?: string;
   status?: string;

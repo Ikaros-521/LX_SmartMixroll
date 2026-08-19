@@ -52,6 +52,7 @@ def _serialize(c: Clip) -> dict[str, Any]:
 
 @router.get("")
 async def list_clips(
+    keyword: Optional[str] = None,
     song_id: Optional[str] = None,
     ratio: Optional[str] = None,
     status: Optional[str] = None,
@@ -61,6 +62,14 @@ async def list_clips(
 ):
     q = select(Clip)
     cq = select(sa.func.count(Clip.id))
+    if keyword:
+        # 按歌曲标题/歌手模糊搜索（join 曲库）
+        like = f"%{keyword}%"
+        cond = sa.or_(Song.title.like(like), Song.artist.like(like))
+        q, cq = (
+            q.join(Song, Clip.song_id == Song.id).where(cond),
+            cq.join(Song, Clip.song_id == Song.id).where(cond),
+        )
     if song_id:
         q, cq = q.where(Clip.song_id == song_id), cq.where(Clip.song_id == song_id)
     if ratio:
