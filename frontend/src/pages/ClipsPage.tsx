@@ -39,6 +39,7 @@ export default function ClipsPage() {
   const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const [ratio, setRatio] = useState<string>();
+  const [keyword, setKeyword] = useState<string>();
   const [renderOpen, setRenderOpen] = useState(false);
   const [form] = Form.useForm();
   const [mixForm] = Form.useForm();
@@ -48,8 +49,8 @@ export default function ClipsPage() {
   const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['clips', page, ratio],
-    queryFn: () => clipsApi.list({ page, page_size: 20, ratio }),
+    queryKey: ['clips', page, ratio, keyword],
+    queryFn: () => clipsApi.list({ page, page_size: 20, ratio, keyword }),
     // 有渲染中任务时自动刷新
     refetchInterval: (q) => {
       const hasRendering = (q.state.data?.items ?? []).some(
@@ -189,6 +190,12 @@ export default function ClipsPage() {
   return (
     <div>
       <Space className="page-toolbar" wrap>
+        <Input.Search
+          placeholder="歌曲/歌手关键词"
+          allowClear
+          onSearch={(v) => { setKeyword(v); setPage(1); }}
+          style={{ width: 200 }}
+        />
         <Select
           placeholder="宽高比"
           allowClear
