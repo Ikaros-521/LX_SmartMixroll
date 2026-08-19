@@ -339,12 +339,8 @@ async def _run_ffmpeg_async(
     detected_duration = total_duration
     last_progress = 0.0
 
-    assert proc.stderr is not None
-    while True:
-        line = await proc.stderr.readline()
-        if not line:
-            break
-        text = line.decode(errors="ignore").rstrip()
+    def _handle_line(text: str) -> None:
+        nonlocal detected_duration, last_progress
         stderr_lines.append(text)
 
         if detected_duration is None:
@@ -363,6 +359,35 @@ async def _run_ffmpeg_async(
                         on_progress(prog)
                     except Exception:  # noqa: BLE001
                         logger.exception("on_progress 回调异常")
+
+    assert proc.stderr is not None
+
+    # 不能用 readline()：ffmpeg 的进度统计行以 \r 分隔（无 \n），asyncio
+    # StreamReader 默认 64KB 缓冲上限会在长任务（约 5 分钟）时抛
+    # LimitOverrunError/ValueError。改为按块读取（不受流上限约束）后
+    # 手动按 \r / \n 分行。
+    buf = b""
+    try:
+        while True:
+            chunk = await proc.stderr.read(8192)
+            if not chunk:
+                break
+            buf += chunk
+            *lines, buf = re.split(rb"[\r\n]+", buf)
+            for ln in lines:
+                if ln.strip():
+                    _handle_line(ln.decode(errors="ignore"))
+        if buf.strip():
+            _handle_line(buf.decode(errors="ignore"))
+    except Exception:
+        # 读取异常时终止 ffmpeg，避免遗留进程占用 GPU / 输出文件
+        logger.exception("[%s] 读取 ffmpeg stderr 异常，终止进程", label)
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        raise
 
     await proc.wait()
     stderr = "\n".join(stderr_lines)
