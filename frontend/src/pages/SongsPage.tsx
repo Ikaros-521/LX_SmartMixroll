@@ -23,6 +23,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { songsApi } from '@/api/songs';
 import { clipsApi } from '@/api/clips';
+import { templatesApi } from '@/api/templates';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import { RefreshButton } from '@/components/RefreshButton';
@@ -155,6 +156,13 @@ export default function SongsPage() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchForm] = Form.useForm();
   const [selectedSongIds, setSelectedSongIds] = useState<string[]>([]);
+
+  // 批量合成弹窗打开时才加载模板列表
+  const templatesList = useQuery({
+    queryKey: ['templates'],
+    queryFn: templatesApi.list,
+    enabled: batchOpen,
+  });
 
   // 播放器状态
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -294,12 +302,17 @@ export default function SongsPage() {
   });
 
   const batchRenderMut = useMutation({
-    mutationFn: (v: { ratio: '16:9' | '9:16'; mode: 'full' | 'high_chorus' }) =>
+    mutationFn: (v: {
+      ratio: '16:9' | '9:16';
+      mode: 'full' | 'high_chorus';
+      template_id?: string;
+    }) =>
       clipsApi.renderBatch({
         song_ids: selectedSongIds,
         ratio: v.ratio,
         mode: v.mode,
         skip_existing: true,
+        template_id: v.template_id,
       }),
     onSuccess: (res) => {
       message.success(
@@ -837,6 +850,17 @@ export default function SongsPage() {
             将为选中的 <strong>{selectedSongIds.length}</strong> 首歌曲各生成一个视频片段，
             后台按并发上限排队执行（可在「任务」页查看进度）。
           </Typography.Paragraph>
+          <Form.Item name="template_id" label="模板">
+            <Select
+              placeholder="默认模板（日语歌词自动切日语字体）"
+              loading={templatesList.isLoading}
+              allowClear
+              options={(templatesList.data ?? []).map((t) => ({
+                value: t.id,
+                label: t.is_default ? `${t.name}（默认）` : t.name,
+              }))}
+            />
+          </Form.Item>
           <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
             <Form.Item name="ratio" label="宽高比" style={{ flex: 1 }}>
               <Select options={[
@@ -852,7 +876,8 @@ export default function SongsPage() {
             </Form.Item>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            ℹ️ 已有同规格（宽高比+模式）就绪片段的歌曲会自动跳过。
+            ℹ️ 已有同规格（宽高比+模式）就绪片段的歌曲会自动跳过；
+            要换模板重渲需先删旧片段，或到「片段」页单首重做。
           </Typography.Text>
           <br />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>

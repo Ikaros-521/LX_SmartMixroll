@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession
 from app.api.deps import get_default_template
-from app.models import Clip, Song, Wallpaper
+from app.models import Clip, Song, Template, Wallpaper
 from app.models.job import JOB_RENDER_CLIP
 from app.schemas import Ok, RenderClipRequest
 from app.services.clip_lifecycle import (
@@ -156,6 +156,7 @@ async def trigger_render_batch(
       - ratio: "16:9" / "9:16"（默认 16:9）
       - mode: "full" / "high_chorus"（默认 full）
       - skip_existing: 若该歌曲已有同 ratio+mode 的 ready 片段则跳过（默认 true）
+      - template_id: 可选，指定模板（如日语模板）；缺省用默认模板
 
     返回 {created: [...], skipped: [...], job_ids: [...]}
     """
@@ -165,16 +166,22 @@ async def trigger_render_batch(
     ratio = body.get("ratio", "16:9")
     mode = body.get("mode", "full")
     skip_existing = body.get("skip_existing", True)
+    template_id = body.get("template_id") or None
 
     if not song_ids:
         raise HTTPException(400, "song_ids 不能为空")
     if ratio not in ("16:9", "9:16"):
         raise HTTPException(400, "ratio 必须是 16:9 或 9:16")
 
-    t = await get_default_template(session)
-    template_id = t.id if t else None
-    if not template_id:
-        raise HTTPException(400, "无默认模板")
+    if template_id:
+        tpl = await session.get(Template, template_id)
+        if not tpl:
+            raise HTTPException(404, "模板不存在")
+    else:
+        t = await get_default_template(session)
+        template_id = t.id if t else None
+        if not template_id:
+            raise HTTPException(400, "无默认模板")
 
     created: list[dict] = []
     skipped: list[dict] = []
