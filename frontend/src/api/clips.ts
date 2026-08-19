@@ -42,6 +42,7 @@ export const clipsApi = {
     ratio: '16:9' | '9:16';
     mode: 'full' | 'high_chorus';
     skip_existing?: boolean;
+    template_id?: string;
   }) =>
     api
       .post<{
