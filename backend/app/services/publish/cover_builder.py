@@ -19,10 +19,10 @@ from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from app.core.config import media_subdir, settings
+from app.core.config import media_subdir
 from app.core.logging import get_logger
 from app.models import Clip, MixProject, Song
-from app.services.render.fonts import contains_kana, font_file_for
+from app.services.render.fonts import font_file_for, split_font_runs
 from app.tasks.ffmpeg import run_ffmpeg
 
 logger = get_logger(__name__)
@@ -117,40 +117,94 @@ async def _shot_at_async(
     return res.success and out_path.exists()
 
 
-def _font_path_for(text: str) -> Path:
-    """按文本语言选字体：含假名（日语）用日语字体，否则默认中文字体。"""
-    if contains_kana(text):
-        return font_file_for(settings.JP_FONT_FAMILY)
-    return font_file_for(None)
+def _draw_runs_with_outline(
+    draw: ImageDraw.ImageDraw,
+    xy_center: tuple[float, float],
+    sized_runs: list[tuple[str, ImageFont.FreeTypeFont, float]],
+    fill: tuple[int, int, int] = (255, 255, 255),
+    outline: tuple[int, int, int] = (0, 0, 0),
+    outline_width: int = 4,
+) -> None:
+    """居中绘制带描边的分段文字（八方向描边 + 逐段从左到右拼接）。
+
+    每段可能来自不同字体（中日混合字形回退），水平坐标按各段实测宽度
+    顺序拼接，垂直用 anchor="lm" 对齐中线。
+    """
+    if not sized_runs:
+        return
+    cx, cy = xy_center
+    total_w = sum(w for _, _, w in sized_runs)
+    x0 = cx - total_w / 2
+
+    # 八方向描边
+    ox = [-1, 1, 0, 0, -1, 1, -1, 1]
+    oy = [0, 0, -1, 1, -1, -1, 1, 1]
+    for dx, dy in zip(ox, oy):
+        x = x0
+        for seg, font, w in sized_runs:
+            draw.text(
+                (x + dx * outline_width, cy + dy * outline_width),
+                seg, font=font, fill=outline, anchor="lm",
+            )
+            x += w
+    # 主文字
+    x = x0
+    for seg, font, w in sized_runs:
+        draw.text((x, cy), seg, font=font, fill=fill, anchor="lm")
+        x += w
 
 
-def _fit_font(
+def _fit_runs_font(
     draw: ImageDraw.ImageDraw,
     text: str,
-    font_path: Path,
     max_w: int,
     max_h: int,
     max_size: int,
-) -> ImageFont.FreeTypeFont:
-    """二分查找合适的字号，让 text 宽高都不超限，且不超过 max_size。"""
-    lo, hi, best = 12, max_size, 24
+) -> list[tuple[str, ImageFont.FreeTypeFont, float]]:
+    """按字形覆盖切分文本并二分查找字号，让整段宽高都不超限。
+
+    返回 [(文本段, 字体, 段宽), ...]；中日混合标题（如「うっせぇわ/烦死了」）
+    与纯汉字日语标题（如「紅蓮華」）由此保证每个字形都有字体可渲染。
+    字体全挂时回退 PIL 默认字体（整段）。
+    """
+    runs = split_font_runs(text)
+    if not runs:
+        return []
+
+    def sized(size: int) -> tuple[float, int, list] | None:
+        out: list = []
+        total_w, max_hh = 0.0, 0
+        for seg, family in runs:
+            try:
+                f = ImageFont.truetype(str(font_file_for(family)), size)
+            except Exception:  # noqa: BLE001
+                return None
+            w = draw.textlength(seg, font=f)
+            total_w += w
+            bbox = draw.textbbox((0, 0), seg, font=f)
+            max_hh = max(max_hh, bbox[3] - bbox[1])
+            out.append((seg, f, w))
+        return total_w, max_hh, out
+
+    lo, hi, best = 12, max_size, None
     while lo <= hi:
         mid = (lo + hi) // 2
-        try:
-            f = ImageFont.truetype(str(font_path), mid)
-        except Exception:  # noqa: BLE001
-            return ImageFont.load_default()
-        bbox = draw.textbbox((0, 0), text, font=f)
-        w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        if w <= max_w and h <= max_h:
-            best = mid
+        res = sized(mid)
+        if res is None:
+            return [(text, ImageFont.load_default(), draw.textlength(text, font=ImageFont.load_default()))]
+        total_w, seg_h, out = res
+        if total_w <= max_w and seg_h <= max_h:
+            best = out
             lo = mid + 1
         else:
             hi = mid - 1
-    try:
-        return ImageFont.truetype(str(font_path), best)
-    except Exception:  # noqa: BLE001
-        return ImageFont.load_default()
+    if best is None:
+        # 最小字号仍放不下：用最小字号渲染（与旧 _fit_font 行为一致）
+        res = sized(12)
+        best = res[2] if res else [
+            (text, ImageFont.load_default(), draw.textlength(text, font=ImageFont.load_default()))
+        ]
+    return best
 
 
 def _truncate(text: str, max_chars: int = 8) -> str:
@@ -161,29 +215,6 @@ def _truncate(text: str, max_chars: int = 8) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars] + "…"
-
-
-def _draw_text_with_outline(
-    draw: ImageDraw.ImageDraw,
-    xy_center: tuple[float, float],
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    fill: tuple[int, int, int] = (255, 255, 255),
-    outline: tuple[int, int, int] = (0, 0, 0),
-    outline_width: int = 4,
-) -> None:
-    """居中绘制带描边的文字（八方向描边 + 居中 anchor）。"""
-    cx, cy = xy_center
-    # PIL 支持 anchor="mm" 居中，textbbox 配合
-    # 八方向描边
-    ox = [-1, 1, 0, 0, -1, 1, -1, 1]
-    oy = [0, 0, -1, 1, -1, -1, 1, 1]
-    for dx, dy in zip(ox, oy):
-        draw.text(
-            (cx + dx * outline_width, cy + dy * outline_width),
-            text, font=font, fill=outline, anchor="mm",
-        )
-    draw.text((cx, cy), text, font=font, fill=fill, anchor="mm")
 
 
 def _paste_cell(
@@ -211,15 +242,17 @@ def _paste_cell(
     cropped = resized.crop((left, top, left + cw, top + ch))
     canvas.paste(cropped, (x0, y0))
 
-    # 画歌名：字号约占格子高度 25%，限宽 85%
+    # 画歌名：字号约占格子高度 25%，限宽 85%（中日混合字形逐段回退）
     title = _truncate(title)
     if not title:
         return
     cx = x0 + cw // 2
     cy = y0 + ch // 2
     draw = ImageDraw.Draw(canvas)
-    font = _fit_font(draw, title, _font_path_for(title), int(cw * 0.85), int(ch * 0.28), max_size=max(24, ch // 3))
-    _draw_text_with_outline(draw, (cx, cy), title, font)
+    sized_runs = _fit_runs_font(
+        draw, title, int(cw * 0.85), int(ch * 0.28), max_size=max(24, ch // 3)
+    )
+    _draw_runs_with_outline(draw, (cx, cy), sized_runs)
 
 
 def _build_cover(
@@ -272,12 +305,12 @@ def _build_cover(
                 if project_name:
                     cx = x0 + cell_w // 2
                     cy = y0 + cell_h // 2
-                    font = _fit_font(
-                        draw, project_name, _font_path_for(project_name),
+                    sized_runs = _fit_runs_font(
+                        draw, project_name,
                         int(cell_w * 0.7), int(cell_h * 0.2), max_size=max(18, cell_h // 5),
                     )
-                    _draw_text_with_outline(
-                        draw, (cx, cy), project_name, font,
+                    _draw_runs_with_outline(
+                        draw, (cx, cy), sized_runs,
                         fill=(200, 200, 200), outline=(0, 0, 0), outline_width=2,
                     )
             idx += 1

@@ -109,6 +109,7 @@ librosa 算频谱能量峰值 + 副歌常见结构启发式 → 输出 `[start, 
 - `transitions_json`: 转场配置
 - 内置种子模板：`默认模板`（飞花宋体）、`日语模板`（Noto Serif JP，锁定日语字体）
 - 字体回退：模板未锁定字体时，若歌词/标题含假名（日语）自动使用日语字体（`app/services/render/fonts.py`）；LRC 解码支持 utf-8 / shift_jis / gbk
+- 中日混合文本（如「うっせぇわ/烦死了」「紅蓮華」）按字形覆盖逐段回退（`split_font_runs`）：封面 PIL 绘制与 drawtext 标题分段用各自字体，字幕由 libass 自动回退
 
 ### Clip（单首成品）
 song_id + wallpaper_id + template_id + ratio + mode(full/high_chorus) → path + status。

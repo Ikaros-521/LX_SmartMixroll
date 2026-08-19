@@ -19,7 +19,7 @@ from typing import Optional
 from app.core.config import media_subdir, settings
 from app.core.logging import get_logger
 from app.services.render.ass_builder import SubtitleStyle, build_ass
-from app.services.render.fonts import font_file_for
+from app.services.render.fonts import font_file_for, split_font_runs
 from app.services.render.lyrics import ParsedLyrics, parse_lrc_file
 from app.services.render.wallpaper import RESOLUTIONS, prepare_background
 from app.tasks.ffmpeg import probe_duration, run_ffmpeg
@@ -58,6 +58,50 @@ class ComposeResult:
 def _drawtext_font(family: str | None) -> str:
     p = font_file_for(family)
     return str(p).replace("\\", "/").replace(":", r"\:")
+
+
+def _drawtext_runs(
+    text: str,
+    family: str | None,
+    *,
+    fontsize: int,
+    x: int,
+    y: int,
+    fontcolor: str,
+    extra: str = "",
+) -> list[str]:
+    """按字形覆盖把文本切成多段 drawtext filter。
+
+    单一 fontfile 无法覆盖中日混合文本（飞花宋体缺日式汉字、Noto Serif JP
+    缺简体特有字），drawtext 又不像 libass 有自动字形回退——因此对文本
+    split_font_runs 逐段用各自字体绘制，段间 x 坐标按 FreeType 度量推进
+    （与 drawtext 渲染同源，误差可忽略）。单语言文本只会产出 1 段，
+    与原单 drawtext 行为一致。
+    """
+    esc = _escape_drawtext(text)
+    if not esc:
+        return []
+
+    parts: list[str] = []
+    cur_x = float(x)
+    for seg, seg_family in split_font_runs(text):
+        seg_esc = _escape_drawtext(seg)
+        if not seg_esc:
+            continue
+        # 段宽：用 PIL 以同字号读取该字体 FreeType 度量（失败按字宽估算）
+        try:
+            from PIL import ImageFont
+
+            seg_w = ImageFont.truetype(str(font_file_for(seg_family)), fontsize).getlength(seg)
+        except Exception:  # noqa: BLE001
+            seg_w = fontsize * len(seg) * 0.7
+        parts.append(
+            f"drawtext=fontfile='{_drawtext_font(seg_family)}':text='{seg_esc}':"
+            f"x={cur_x:.0f}:y={y}:fontsize={fontsize}:fontcolor={fontcolor}"
+            + (f":{extra}" if extra else "")
+        )
+        cur_x += seg_w
+    return parts
 
 
 async def compose_clip(
@@ -136,22 +180,22 @@ async def compose_clip(
         f"subtitles='{ass_path_escaped}':fontsdir='{fontsdir_escaped}'"
     )
 
-    # 标题（左上角）。字体与字幕样式一致（如日语模板/日语歌词时用日语字体）
-    title_text = _escape_drawtext(inp.title or "")
-    artist_text = _escape_drawtext(inp.artist or "")
-    if title_text:
-        # 标题 + 歌师，半透明白色
-        title_y = 40
-        vf_parts.append(
-            f"drawtext=fontfile='{_drawtext_font(style.fontname)}':text='{title_text}':"
-            f"x=50:y={title_y}:fontsize=42:fontcolor=white@0.92:"
-            f"shadowx=1:shadowy=1:shadowcolor=black@0.6"
+    # 标题（左上角）。字体与字幕样式一致（如日语模板/日语歌词时用日语字体）。
+    # 中日混合标题按字形覆盖切成多段 drawtext（单一字体会有缺字豆腐块）。
+    title_y = 40
+    vf_parts.extend(
+        _drawtext_runs(
+            inp.title or "", style.fontname, fontsize=42,
+            x=50, y=title_y, fontcolor="white@0.92",
+            extra="shadowx=1:shadowy=1:shadowcolor=black@0.6",
         )
-        if artist_text:
-            vf_parts.append(
-                f"drawtext=fontfile='{_drawtext_font(style.fontname)}':text='{artist_text}':"
-                f"x=50:y={title_y + 56}:fontsize=28:fontcolor=white@0.7"
-            )
+    )
+    vf_parts.extend(
+        _drawtext_runs(
+            inp.artist or "", style.fontname, fontsize=28,
+            x=50, y=title_y + 56, fontcolor="white@0.7",
+        )
+    )
 
     # 进度条（底部）动态宽度
     bar_y = h - 8
