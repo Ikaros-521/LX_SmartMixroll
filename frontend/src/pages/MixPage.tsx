@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState, type Key } from 'react';
 import {
   Button,
   Drawer,
@@ -22,12 +22,13 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
+import { clipsApi } from '@/api/clips';
 import { RefreshButton } from '@/components/RefreshButton';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
 import SortableClipList from '@/components/SortableClipList';
 import PublishDrawer from '@/components/PublishDrawer';
-import type { MixProject, MixRule } from '@/types';
+import type { MixProject, MixRule, Clip } from '@/types';
 
 function mediaUrl(path: string | null | undefined): string | null {
   if (!path) return null;
@@ -47,6 +48,13 @@ export default function MixPage() {
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [form] = Form.useForm();
+  // ── 新建项目·自选片段 ──
+  const watchSort = Form.useWatch('sort', form);
+  const watchRatio = Form.useWatch('ratio', form);
+  const watchTransition = Form.useWatch('transition', form);
+  const [pickedClips, setPickedClips] = useState<Clip[]>([]);
+  const [pickKeyword, setPickKeyword] = useState<string>();
+  const [pickPage, setPickPage] = useState(1);
   const [detailProject, setDetailProject] = useState<MixProject | null>(null);
   const [previewData, setPreviewData] = useState<PreviewResult | null>(null);
   const [publishProjectId, setPublishProjectId] = useState<string | null>(null);
@@ -63,6 +71,64 @@ export default function MixPage() {
     },
   });
 
+  // 自选片段候选列表（仅新建弹窗打开且 sort=custom 时加载，按表单宽高比过滤 ready 片段）
+  const pickerQuery = useQuery({
+    queryKey: ['clips', 'mix-picker', pickPage, watchRatio, pickKeyword],
+    queryFn: () =>
+      clipsApi.list({
+        page: pickPage,
+        page_size: 10,
+        ratio: watchRatio,
+        status: 'ready',
+        keyword: pickKeyword,
+      }),
+    enabled: createOpen && watchSort === 'custom',
+  });
+
+  // 切换宽高比后已选片段不再匹配，清空重选
+  useEffect(() => {
+    setPickedClips([]);
+  }, [watchRatio]);
+
+  // 已选片段 → SortableClipList 需要的 PreviewItem（顺序即拼接顺序）
+  const pickedItems: PreviewItem[] = pickedClips.map((c, idx) => ({
+    order: idx,
+    clip_id: c.id,
+    song_id: c.song_id,
+    title: c.song?.title ?? c.song_id,
+    artist: c.song?.artist ?? null,
+    ratio: c.ratio,
+    duration: c.duration,
+    transition: idx === 0 ? 'none' : (watchTransition ?? 'xfade'),
+  }));
+
+  const reorderPicked = (items: PreviewItem[]) => {
+    const byId = new Map(pickedClips.map((c) => [c.id, c]));
+    setPickedClips(
+      items.map((it) => byId.get(it.clip_id)).filter((c): c is Clip => !!c)
+    );
+  };
+
+  const removePicked = (clipId: string) => {
+    setPickedClips((prev) => prev.filter((c) => c.id !== clipId));
+  };
+
+  // 勾选合并：rows 只含当前页记录，已选但不在当前页/搜索结果里的从 pickedClips 保留
+  const onPickChange = (keys: Key[], rows: Clip[]) => {
+    const byId = new Map(pickedClips.map((c) => [c.id, c]));
+    for (const r of rows) byId.set(r.id, r);
+    setPickedClips(
+      (keys as string[]).map((id) => byId.get(id)).filter((c): c is Clip => !!c)
+    );
+  };
+
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    setPickedClips([]);
+    setPickKeyword(undefined);
+    setPickPage(1);
+  };
+
   const createMut = useMutation({
     mutationFn: (v: {
       name: string;
@@ -73,6 +139,7 @@ export default function MixPage() {
       transition_duration: number;
       intro_cover?: boolean;
       intro_duration?: number;
+      custom_order?: string[];
     }) =>
       mixApi.create({
         name: v.name,
@@ -80,7 +147,10 @@ export default function MixPage() {
         rule: {
           filter: { ratio: v.ratio },
           sort: v.sort as any,
-          max_count: v.max_count ?? null,
+          // 自选模式按勾选顺序；普通模式 custom_order 置空
+          custom_order: v.sort === 'custom' ? v.custom_order : null,
+          // 自选模式不受数量上限截断（后端 _select_custom 忽略 max_count）
+          max_count: v.sort === 'custom' ? null : (v.max_count ?? null),
           transition: v.transition,
           transition_duration: v.transition_duration,
           intro_cover: v.intro_cover ?? true,
@@ -89,7 +159,7 @@ export default function MixPage() {
       }),
     onSuccess: () => {
       message.success('已创建混排项目');
-      setCreateOpen(false);
+      closeCreateModal();
       form.resetFields();
       qc.invalidateQueries({ queryKey: ['mix'] });
     },
@@ -275,21 +345,35 @@ export default function MixPage() {
       <Modal
         title="新建混排项目"
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        onCancel={closeCreateModal}
         onOk={() => form.submit()}
         confirmLoading={createMut.isPending}
         okText="创建"
         destroyOnClose
-        width={520}
+        width={watchSort === 'custom' ? 760 : 520}
       >
         <Form
           form={form}
           layout="vertical"
-          onFinish={(v) => createMut.mutate(v)}
           initialValues={{
             ratio: '16:9', sort: 'heat_desc',
             transition: 'xfade', transition_duration: 0.5,
             intro_cover: true, intro_duration: 2.0,
+          }}
+          onFinish={(v) => {
+            // 自选片段模式：本地校验已选数量与宽高比一致性
+            if (v.sort === 'custom') {
+              if (pickedClips.length < 2) {
+                message.warning('自选片段模式：请至少选择 2 个片段');
+                return;
+              }
+              const ratios = new Set(pickedClips.map((c) => c.ratio));
+              if (ratios.size !== 1) {
+                message.warning('所选片段宽高比必须一致');
+                return;
+              }
+            }
+            createMut.mutate({ ...v, custom_order: pickedClips.map((c) => c.id) });
           }}
         >
           <Form.Item name="name" label="项目名" rules={[{ required: true, message: '请输入项目名' }]}>
@@ -306,11 +390,69 @@ export default function MixPage() {
               { value: 'heat_desc', label: '按热度降序' },
               { value: 'title_asc', label: '按标题升序' },
               { value: 'random', label: '随机' },
+              { value: 'custom', label: '自选片段（手动挑选）' },
             ]} />
           </Form.Item>
-          <Form.Item name="max_count" label="最多片段数（可空=不限）">
-            <InputNumber min={1} max={200} style={{ width: '100%' }} placeholder="不限" />
-          </Form.Item>
+
+          {watchSort === 'custom' && (
+            <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <Input.Search
+                  placeholder="搜索歌曲/歌手"
+                  allowClear
+                  size="small"
+                  style={{ width: 220 }}
+                  onSearch={(v) => { setPickKeyword(v); setPickPage(1); }}
+                />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  仅显示 {watchRatio ?? '-'} · 已就绪片段（可跨搜索/翻页勾选）
+                </Typography.Text>
+              </div>
+              <Table<Clip>
+                rowKey="id"
+                size="small"
+                loading={pickerQuery.isLoading}
+                dataSource={pickerQuery.data?.items}
+                rowSelection={{
+                  selectedRowKeys: pickedClips.map((c) => c.id),
+                  onChange: onPickChange,
+                  preserveSelectedRowKeys: true,
+                }}
+                pagination={{
+                  current: pickPage, pageSize: 10, total: pickerQuery.data?.total ?? 0,
+                  onChange: setPickPage, size: 'small', showTotal: (t) => `共 ${t} 条`,
+                }}
+                columns={[
+                  { title: '歌曲', ellipsis: true, render: (_, r) => r.song?.title ?? r.song_id },
+                  { title: '歌手', width: 110, ellipsis: true, render: (_, r) => r.song?.artist ?? '-' },
+                  {
+                    title: '模式', width: 70, render: (_, r) =>
+                      r.mode === 'high_chorus' ? <Tag color="orange">高潮</Tag> : <Tag>完整</Tag>,
+                  },
+                  {
+                    title: '时长', width: 64, render: (_, r) =>
+                      r.duration ? `${r.duration.toFixed(1)}s` : '-',
+                  },
+                ]}
+              />
+              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', margin: '8px 0 4px' }}>
+                已选 {pickedClips.length} 个（拖拽 ⠿ 调整顺序，顺序即最终拼接顺序）
+              </Typography.Text>
+              {pickedItems.length > 0 ? (
+                <SortableClipList items={pickedItems} onChange={reorderPicked} onRemove={removePicked} />
+              ) : (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  在上方列表勾选片段，至少 2 个。
+                </Typography.Text>
+              )}
+            </div>
+          )}
+
+          {watchSort !== 'custom' && (
+            <Form.Item name="max_count" label="最多片段数（可空=不限）">
+              <InputNumber min={1} max={200} style={{ width: '100%' }} placeholder="不限" />
+            </Form.Item>
+          )}
           <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
             <Form.Item name="transition" label="转场效果" style={{ flex: 1 }}>
               <Select options={[
@@ -332,7 +474,9 @@ export default function MixPage() {
             </Form.Item>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            ℹ️ 仅选取「已就绪」且宽高比匹配的片段。每首歌最多取一个片段。
+            {watchSort === 'custom'
+              ? 'ℹ️ 自选模式：手动挑选片段并拖拽排序，不按热度/随机自动选片，也不受数量上限限制。'
+              : 'ℹ️ 仅选取「已就绪」且宽高比匹配的片段。每首歌最多取一个片段。'}
           </Typography.Text>
         </Form>
       </Modal>

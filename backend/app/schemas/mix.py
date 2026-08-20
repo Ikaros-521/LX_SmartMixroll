@@ -54,6 +54,10 @@ class MixRule(BaseModel):
     transition_duration: float = Field(0.5, ge=0, le=3, description="转场时长（秒）")
     # 筛选条件里的 ratio（可选，缺省用项目 ratio）
     ratio: Optional[str] = None
+    # ---- 片头（封面作为视频开头的片头，与 services/mix/mixer.py 的 MixRule 保持一致）----
+    intro_cover: bool = Field(True, description="是否在视频开头插入封面片头")
+    intro_duration: float = Field(2.0, description="片头总时长（秒）")
+    intro_fade_out: float = Field(0.4, description="片头结尾视频淡出时长（秒）")
 
 
 class MixProjectCreate(BaseModel):

@@ -282,6 +282,8 @@ export default function WallpapersPage() {
         rowSelection={{
           selectedRowKeys: selectedWallpaperIds,
           onChange: (keys) => setSelectedWallpaperIds(keys as string[]),
+          // 翻页/筛选后 dataSource 整体替换，保留不在当前结果里的勾选
+          preserveSelectedRowKeys: true,
         }}
         pagination={{
           current: page, pageSize: 20, total: data?.total ?? 0,
@@ -490,6 +492,8 @@ export default function WallpapersPage() {
               rowSelection={{
                 selectedRowKeys: selectedMetaKeys,
                 onChange: (keys) => setSelectedMetaKeys(keys as string[]),
+                // 再次搜索后结果集替换，保留之前勾选（可跨搜索累计下载）
+                preserveSelectedRowKeys: true,
               }}
               columns={[
                 {

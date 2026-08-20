@@ -438,6 +438,8 @@ export default function SongsPage() {
         rowSelection={{
           selectedRowKeys: selectedSongIds,
           onChange: (keys) => setSelectedSongIds(keys as string[]),
+          // 搜索/翻页后 dataSource 整体替换，保留不在当前结果里的勾选
+          preserveSelectedRowKeys: true,
         }}
         pagination={{
           current: page,
@@ -730,6 +732,8 @@ export default function SongsPage() {
               rowSelection={{
                 selectedRowKeys: selectedMetaKeys,
                 onChange: (keys) => setSelectedMetaKeys(keys as string[]),
+                // 再次搜索后结果集替换，保留之前勾选（可跨搜索累计下载）
+                preserveSelectedRowKeys: true,
               }}
               columns={[
                 {

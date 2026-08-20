@@ -25,12 +25,24 @@ class PublishInfo:
     error: Optional[str] = None  # 非 None 表示生成失败，给出原因
 
 
-SYSTEM_PROMPT = """你是一位资深的音乐短视频运营，擅长为 B站、抖音的音乐混剪视频撰写吸引点击的发布文案。
+SYSTEM_PROMPT = """你是一位资深的音乐短视频运营，为 B站、抖音的音乐混剪视频撰写高点击率的发布文案。
 
-你会收到一个混排视频的歌单信息（歌名 / 歌手 / 风格）。请输出适合发布的：
-- title：视频标题，30 字以内，要有吸引力、可带情感或场景词（如"深夜emo""华语经典""开口跪"），但不要标题党到夸张，不要用「震惊」类词。结尾可适当加 1 个 emoji。
-- description：视频简介，80~150 字，开头一句话概括氛围，中间列出本次收录的歌曲（可用「·」或换行分隔），结尾可加一句互动引导。
-- tags：5~10 个标签字符串，结合歌曲风格、歌手、场景、热门音乐标签（如 华语/流行/抖音热歌/翻唱/治愈 等）。
+你会收到一个混剪视频的歌单（歌名 / 歌手 / 风格 / 歌单风格汇总）。请输出：
+
+- title：视频标题，30 字以内。写法：情绪钩子或场景词打头（如"开口跪""深夜emo""一秒入夏"），再点出歌单最大亮点（风格 / 语言 / 歌手阵容），可埋一个悬念（如"第 N 首直接封神"）。结尾最多 1 个 emoji。不要夸张到「震惊体」。
+  语言要贴合歌单：日语歌单用"日系/治愈/城市漫游/Jpop"类词，欧美用"欧美神仙嗓"，华语用"华语经典/国风/回忆杀"。
+- description：视频简介，80~150 字。开头一句话概括整体氛围，中间列出收录歌曲（用「·」或换行分隔），结尾加一句互动引导（如"评论区聊聊你最喜欢哪首"）。
+- tags：5~10 个标签字符串，结合歌曲风格、语言、场景和平台热门音乐标签（如 日系/治愈/华语/流行/抖音热歌/翻唱/混剪 等）。
+
+【标题硬性要求——罗列式标题是严重错误】
+以下都是不合格的机械标题，禁止输出：
+× 《死ぬのがいいわ》等 9 首歌曲混剪
+× 9 首歌曲混剪合集
+× 音乐混剪视频
+正确示例（钩子在前、有信息量）：
+√ 深夜循环的9首日系治愈，第3首直接开口跪 🌙
+√ 一口气听完9位神仙嗓音，最后一首封神！
+√ 全是开口跪的华语名场面，越听越上头
 
 必须严格输出一个 JSON 对象，不要输出任何解释、前后缀或 markdown 代码块标记。格式：
 {"title": "...", "description": "...", "tags": ["...", "..."]}"""
@@ -41,7 +53,7 @@ def _build_user_message(
     songs: list[dict],
 ) -> str:
     """构造给 LLM 的用户消息。songs 形如 [{"title":..., "artist":..., "style":...}]。"""
-    lines = [f"混排项目名：{project_name or '未命名'}", f"共收录 {len(songs)} 首歌：", ""]
+    lines = [f"混剪项目名：{project_name or '未命名'}", f"共收录 {len(songs)} 首歌：", ""]
     for i, s in enumerate(songs, 1):
         title = s.get("title") or "未知"
         artist = s.get("artist") or "未知"
@@ -51,7 +63,12 @@ def _build_user_message(
             line += f"（{style}）"
         lines.append(line)
     lines.append("")
-    lines.append("请基于以上歌单生成发布文案。")
+    # 风格汇总帮助模型快速把握歌单定位，起更贴合的标题
+    styles = sorted({(s.get("style") or "").strip() for s in songs if (s.get("style") or "").strip()})
+    if styles:
+        lines.append(f"歌单风格汇总：{'、'.join(styles)}")
+    lines.append("")
+    lines.append("请基于以上歌单生成发布文案，标题必须遵守系统提示中的全部要求。")
     return "\n".join(lines)
 
 
@@ -113,7 +130,7 @@ async def generate_publish_info(
     try:
         raw = await client.chat_simple(
             SYSTEM_PROMPT, user_msg,
-            temperature=0.85, max_tokens=1024,
+            temperature=0.7, max_tokens=1024,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("生成发布信息调用 LLM 失败: %s", e)
@@ -132,22 +149,42 @@ async def generate_publish_info(
     )
 
 
+# 歌名末尾的括号后缀，如 "(Live at Tiny Desk)" "- Live版"
+_PAREN_SUFFIX = re.compile(r"\s*[-－]?\s*[\(（\[【].*?[\)）\]】]\s*$")
+# 日文假名（平假名 + 片假名）
+_JP_CHARS = re.compile(r"[\u3040-\u30ff]")
+
+
+def _clean_song_title(t: str) -> str:
+    """去掉歌名末尾的版本/现场后缀，让标题更干净。"""
+    cleaned = _PAREN_SUFFIX.sub("", t).strip()
+    return cleaned or t
+
+
 def _fallback(project_name: str, songs: list[dict], reason: str) -> PublishInfo:
     """LLM 不可用时的兜底文案，保证用户拿到一个可编辑的初始版本。"""
-    titles = [s.get("title") or "?" for s in songs]
-    if len(titles) == 1:
-        title = f"《{titles[0]}》音乐视频"
-        head = titles[0]
+    titles = [_clean_song_title(s.get("title") or "?") for s in songs]
+    styles = sorted({(s.get("style") or "").strip() for s in songs if (s.get("style") or "").strip()})
+    n = len(titles)
+    if n <= 1:
+        title = f"《{titles[0] if titles else '音乐'}》音乐视频"
     else:
-        head = titles[0] if titles else "音乐"
-        title = f"{head} 等 {len(titles)} 首歌曲混剪"
-    desc_lines = [f"本次收录 {len(titles)} 首："]
+        style_word = "、".join(styles[:2]) if styles else "神仙歌曲"
+        title = f"{n} 首{style_word}连播 | 越听越上头的混剪合集"
+    desc_lines = [f"本次收录 {n} 首："]
     for i, t in enumerate(titles[:20], 1):
         desc_lines.append(f"{i}. {t}")
     description = "\n".join(desc_lines)
-    # 风格聚合标签
-    styles = sorted({s.get("style") for s in songs if s.get("style")})
-    tags = (styles[:3] + ["音乐", "混剪", "华语"])[:8]
+    # 按歌单语言适配基础标签（日语歌单不给"华语"）
+    all_names = " ".join(titles)
+    if _JP_CHARS.search(all_names):
+        base_tags = ["日语歌", "日系", "治愈", "音乐"]
+    else:
+        base_tags = ["音乐", "混剪", "华语"]
+    tags = (styles[:3] + base_tags)[:8]
+    # 去重且保持顺序
+    seen: set[str] = set()
+    tags = [t for t in tags if not (t in seen or seen.add(t))]
     return PublishInfo(
         title=title[:80],
         description=description[:800],

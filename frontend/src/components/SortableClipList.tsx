@@ -17,13 +17,15 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { HolderOutlined } from '@ant-design/icons';
-import { Tag } from 'antd';
+import { CloseOutlined, HolderOutlined } from '@ant-design/icons';
+import { Tag, Tooltip } from 'antd';
 import type { PreviewItem } from '@/api/mix';
 
 interface SortableClipListProps {
   items: PreviewItem[];
   onChange: (items: PreviewItem[]) => void;
+  /** 传入则每行显示移除按钮（用于创建前的自选片段列表） */
+  onRemove?: (clipId: string) => void;
 }
 
 function fmtDur(s: number | null | undefined): string {
@@ -33,7 +35,7 @@ function fmtDur(s: number | null | undefined): string {
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-function SortableRow({ item }: { item: PreviewItem }) {
+function SortableRow({ item, onRemove }: { item: PreviewItem; onRemove?: (clipId: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.clip_id,
   });
@@ -71,11 +73,19 @@ function SortableRow({ item }: { item: PreviewItem }) {
       {item.transition !== 'none' && (
         <Tag color="blue">{item.transition}</Tag>
       )}
+      {onRemove && (
+        <Tooltip title="移除">
+          <CloseOutlined
+            onClick={() => onRemove(item.clip_id)}
+            style={{ color: '#bbb', fontSize: 13, cursor: 'pointer' }}
+          />
+        </Tooltip>
+      )}
     </div>
   );
 }
 
-export default function SortableClipList({ items, onChange }: SortableClipListProps) {
+export default function SortableClipList({ items, onChange, onRemove }: SortableClipListProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -100,7 +110,7 @@ export default function SortableClipList({ items, onChange }: SortableClipListPr
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={items.map((i) => i.clip_id)} strategy={verticalListSortingStrategy}>
         {items.map((item) => (
-          <SortableRow key={item.clip_id} item={item} />
+          <SortableRow key={item.clip_id} item={item} onRemove={onRemove} />
         ))}
       </SortableContext>
     </DndContext>
