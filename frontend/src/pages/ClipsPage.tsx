@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Button,
@@ -60,6 +60,13 @@ export default function ClipsPage() {
     },
   });
 
+  // 已见片段缓存：搜索/翻页后 dataSource 会整体替换，
+  // 勾选校验（ratio 一致、ready）不能只依赖当前页数据
+  const clipCache = useRef(new Map<string, Clip>());
+  useEffect(() => {
+    for (const c of data?.items ?? []) clipCache.current.set(c.id, c);
+  }, [data]);
+
   const songsList = useQuery({
     queryKey: ['songs', 'ready'],
     queryFn: () => songsApi.list({ status: 'ready', page_size: 100 }),
@@ -116,7 +123,11 @@ export default function ClipsPage() {
 
   const delMut = useMutation({
     mutationFn: (id: string) => clipsApi.remove(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['clips'] }),
+    onSuccess: (_res, id) => {
+      clipCache.current.delete(id);
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
+      qc.invalidateQueries({ queryKey: ['clips'] });
+    },
   });
 
   const openPathMut = useMutation({
@@ -136,7 +147,10 @@ export default function ClipsPage() {
   });
 
   // 选中片段的 ratio 一致性检查（混排要求所有片段宽高比一致）
-  const selectedClips = (data?.items ?? []).filter((c) => selectedIds.includes(c.id));
+  // 从缓存按勾选顺序取，保证搜索/翻页后校验依然有效
+  const selectedClips = selectedIds
+    .map((id) => clipCache.current.get(id))
+    .filter((c): c is Clip => !!c);
   const selectedRatios = new Set(selectedClips.map((c) => c.ratio));
   const selectedRatioReady =
     selectedIds.length >= 2 &&
@@ -247,6 +261,11 @@ export default function ClipsPage() {
             加入混排{selectedIds.length > 0 && ` (${selectedIds.length})`}
           </Button>
         </Tooltip>
+        {selectedIds.length > 0 && (
+          <Button size="small" onClick={() => setSelectedIds([])}>
+            清空选择
+          </Button>
+        )}
         <Typography.Text type="secondary">
           合成流程：选歌曲 → 选宽高比/模式 → 提交 → 后台 FFmpeg 合成（含歌词字幕、标题、进度条）
         </Typography.Text>
@@ -259,6 +278,8 @@ export default function ClipsPage() {
         rowSelection={{
           selectedRowKeys: selectedIds,
           onChange: (keys) => setSelectedIds(keys as string[]),
+          // 搜索/翻页后 dataSource 整体替换，保留不在当前结果里的勾选
+          preserveSelectedRowKeys: true,
         }}
         pagination={{
           current: page, pageSize: 20, total: data?.total ?? 0,
@@ -414,7 +435,7 @@ export default function ClipsPage() {
           <Typography.Paragraph>
             将用选中的 <strong>{selectedIds.length}</strong> 个片段创建混排项目
             {selectedRatio && <>（宽高比 <Tag>{selectedRatio}</Tag>）</>}，
-            片段顺序按当前列表顺序。
+            片段顺序为勾选顺序，创建后可在「混排」页预览中拖拽调整。
           </Typography.Paragraph>
           <Form.Item
             name="name"
