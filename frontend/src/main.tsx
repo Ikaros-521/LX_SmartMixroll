@@ -30,7 +30,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           },
         }}
       >
-        <AntdApp>
+        <AntdApp message={{ duration: 1.5 }}>
           <BrowserRouter>
             <App />
           </BrowserRouter>
