@@ -236,9 +236,10 @@ async def search_preview(
         )
     ).all()
 
-    songs = []
+    # 先为每条结果计算本地匹配，并收集未入库（无本地音频）的 id 供可播放性预检
+    bests: list[Optional[tuple[bool, int, str, Any]]] = []
+    need_check_ids: list[str] = []
     for m in metas:
-        # 选最佳匹配：可试听（ready 且有音频）优先，其次匹配等级高的
         best: Optional[tuple[bool, int, str, Any]] = None
         for row in rows:
             matched = _local_match_rank(m.source, m.source_id, m.title, row)
@@ -248,7 +249,18 @@ async def search_preview(
             has_audio = row.status == "ready" and bool(row.audio_path)
             if best is None or (has_audio, rank) > (best[0], best[1]):
                 best = (has_audio, rank, matched[0], row)
+        bests.append(best)
+        if not (best and best[0]):
+            need_check_ids.append(m.source_id)
 
+    # 可播放性预检（网易云）：搜索阶段标出 VIP/仅试听/无版权，
+    # 用户即可避开注定失败的歌曲；接口异常时静默无标记，下载侧仍有校验兜底
+    playability: dict[str, dict] = {}
+    if need_check_ids and hasattr(provider, "check_playability"):
+        playability = await provider.check_playability(need_check_ids)
+
+    songs = []
+    for m, best in zip(metas, bests):
         entry = {
             "source": m.source,
             "source_id": m.source_id,
@@ -260,6 +272,9 @@ async def search_preview(
             "heat": m.heat,
             "tags": m.tags,
         }
+        p = playability.get(m.source_id)
+        if p:
+            entry["playability"] = p
         if best is not None:
             _, _, match_type, row = best
             entry["local_match"] = {

@@ -28,6 +28,8 @@ class DownloadResult:
     lrc_format: Optional[str] = None     # "lrc" / "yrc"
     success: bool = True
     error: Optional[str] = None
+    # ffprobe 实测的音频时长（秒）；用于覆盖 API 元数据时长，未探测为 None
+    actual_duration: Optional[float] = None
 
 
 @runtime_checkable

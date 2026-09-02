@@ -11,6 +11,12 @@ export interface SongLocalMatch {
   match: 'exact' | 'title' | 'fuzzy';
 }
 
+// 可播放性预检结果（网易云搜索预览阶段批量判定）
+export interface SongPlayability {
+  status: 'ok' | 'vip' | 'trial' | 'unavailable';
+  message?: string;
+}
+
 export interface SongMeta {
   source: string;
   source_id: string;
@@ -22,6 +28,7 @@ export interface SongMeta {
   heat: number;
   tags: string[];
   local_match?: SongLocalMatch | null;
+  playability?: SongPlayability | null;
 }
 
 export interface Song {

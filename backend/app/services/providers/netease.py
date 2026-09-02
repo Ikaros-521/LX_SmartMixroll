@@ -23,6 +23,7 @@ from app.services.providers.base import (
     SongMeta,
     register_provider,
 )
+from app.services.providers.validate import validate_audio_file
 
 logger = get_logger(__name__)
 
@@ -346,22 +347,31 @@ class NeteaseProvider:
         logger.warning("无效的 NETEASE_AUDIO_LEVEL=%s，回退到 exhigh", want)
         return _LEVEL_LADDER[2:]
 
-    async def _get_audio_url_best(self, song_id: str) -> Optional[tuple[str, str]]:
+    async def _get_audio_url_best(
+        self, song_id: str
+    ) -> Optional[tuple[str, str, Optional[float]]]:
         """按配置等级（含逐级回退）获取音频。
 
-        返回 (url, ext)，ext 为实际音频格式（mp3/flac），用于落盘扩展名。
+        返回 (url, ext, trial_seconds)，ext 为实际音频格式（mp3/flac），
+        trial_seconds 非空表示这是试听片段（非 VIP 账号取 VIP 歌常见），
+        下载时应直接判失败，避免 30~60 秒的废片段混入曲库。
         """
         if self.is_logged_in:
             for level in self._level_chain():
                 info = await self._get_audio_url_api(song_id, level)
                 if info:
                     ext = info.get("type") or "mp3"
-                    logger.info("获取音频: id=%s level=%s br=%s type=%s",
-                                song_id, level, info.get("br"), ext)
-                    return info["url"], ext
+                    trial_secs: Optional[float] = None
+                    trial = info.get("freeTrialInfo")
+                    if trial:
+                        end = trial.get("end")
+                        trial_secs = float(end) if isinstance(end, (int, float)) else 30.0
+                    logger.info("获取音频: id=%s level=%s br=%s type=%s trial=%s",
+                                song_id, level, info.get("br"), ext, bool(trial))
+                    return info["url"], ext, trial_secs
         # 公开直链：免费歌曲都可以直接播放（128kbps，无需登录）
         logger.debug("使用公开直链: id=%s", song_id)
-        return f"https://music.163.com/song/media/outer/url?id={song_id}.mp3", "mp3"
+        return f"https://music.163.com/song/media/outer/url?id={song_id}.mp3", "mp3", None
 
     async def _get_audio_url_api(self, song_id: str, level: str) -> Optional[dict]:
         """通过 API 获取指定等级的音频 URL（需登录，支持 VIP 歌曲）。
@@ -392,9 +402,89 @@ class NeteaseProvider:
             return None
         return item
 
+    # ---------- 可播放性预检 ----------
+    # 批量预检时单次请求携带的最大歌曲数
+    _PLAYABILITY_BATCH = 30
+
+    async def check_playability(self, song_ids: list[str]) -> dict[str, dict]:
+        """批量检查歌曲在当前登录态下能否下载完整音频（搜索预览阶段调用）。
+
+        返回 {song_id: {"status": "ok"|"vip"|"trial"|"unavailable", "message": str}}。
+        接口异常时跳过该批（不影响搜索，仅没有标记），下载侧仍有校验兜底。
+        """
+        result: dict[str, dict] = {}
+        for i in range(0, len(song_ids), self._PLAYABILITY_BATCH):
+            batch = song_ids[i:i + self._PLAYABILITY_BATCH]
+            try:
+                if self.is_logged_in:
+                    batch_result = await self._check_playability_url_api(batch)
+                else:
+                    batch_result = await self._check_playability_detail(batch)
+                result.update(batch_result)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("可播放性预检失败 ids=%s...: %s", batch[:3], e)
+        return result
+
+    async def _check_playability_url_api(self, song_ids: list[str]) -> dict[str, dict]:
+        """已登录：用与下载相同的 url/v1 接口判定，最权威（含试听片段识别）。"""
+        cli = await self._get_client()
+        r = await cli.get(
+            "/api/song/enhance/player/url/v1",
+            params={
+                "ids": f"[{','.join(song_ids)}]",
+                "level": "standard", "encodeType": "mp3",
+            },
+        )
+        data = r.json()
+        out: dict[str, dict] = {}
+        if data.get("code") != 200:
+            logger.warning("可播放性预检接口异常: code=%s", data.get("code"))
+            return out
+        for item in data.get("data") or []:
+            sid = str(item.get("id"))
+            url = item.get("url")
+            fee = item.get("fee")
+            if url and not item.get("freeTrialInfo"):
+                out[sid] = {"status": "ok", "message": "可下载完整音频"}
+            elif url:
+                out[sid] = {"status": "trial", "message": "当前账号仅能获取试听片段（需VIP）"}
+            elif fee in (1, 4):
+                out[sid] = {"status": "vip", "message": "VIP/付费歌曲，当前账号无权限"}
+            else:
+                out[sid] = {"status": "unavailable", "message": "无版权或已下架"}
+        return out
+
+    async def _check_playability_detail(self, song_ids: list[str]) -> dict[str, dict]:
+        """未登录：用 song/detail 的 privileges 判定（pl/fee/st 随登录态变化）。"""
+        cli = await self._get_client()
+        r = await cli.get(
+            "/api/song/detail",
+            params={"ids": f"[{','.join(song_ids)}]"},
+        )
+        data = r.json()
+        out: dict[str, dict] = {}
+        for p in data.get("privileges") or []:
+            sid = str(p.get("id"))
+            st = p.get("st")
+            fee = p.get("fee")
+            pl = p.get("pl")
+            if isinstance(st, int) and st < 0:
+                out[sid] = {"status": "unavailable", "message": "无版权或已下架"}
+            elif fee in (1, 4):
+                out[sid] = {"status": "vip", "message": "VIP/付费歌曲，登录VIP账号后可下载"}
+            elif isinstance(pl, int) and pl <= 0:
+                out[sid] = {"status": "unavailable", "message": "当前无法播放（可能区域限制）"}
+            else:
+                out[sid] = {"status": "ok", "message": "可下载（128k 免费音质）"}
+        return out
+
     # ---------- 下载 ----------
     async def download(self, meta: SongMeta, dest_dir: str) -> DownloadResult:
-        """下载音频 + 歌词到本地。"""
+        """下载音频 + 歌词到本地。
+
+        下载前补全元数据（时长用于校验），下载后强制校验文件
+        （可解码 + 实测时长与预期比对），拦截试听片段/损坏文件/截断下载。
+        """
         dest = Path(dest_dir)
         dest.mkdir(parents=True, exist_ok=True)
         song_id = meta.source_id
@@ -402,25 +492,59 @@ class NeteaseProvider:
         # 安全文件名
         safe_title = "".join(c for c in meta.title if c not in '<>:"/\\|?*')[:60] or song_id
 
+        # 0. 补全元数据（搜索结果可能缺字段）；时长必须在下载前拿到，用作校验基准
+        if not meta.duration or not meta.album or not meta.cover_url:
+            detail = await self.get_detail(song_id)
+            if detail:
+                if not meta.duration and detail.get("duration"):
+                    meta.duration = detail["duration"] / 1000.0
+                if not meta.album and detail.get("album"):
+                    meta.album = detail["album"].get("name")
+                if not meta.cover_url and detail.get("album"):
+                    meta.cover_url = (detail["album"].get("picUrl")
+                                      or detail["album"].get("picStr"))
+
         # 1. 下载音频（ext 为实际格式：mp3 / flac 无损）
         audio_path: Optional[str] = None
+        fail_reason: Optional[str] = None
         resolved = await self._get_audio_url_best(song_id)
-        if resolved:
-            url, ext = resolved
-            audio_path = str(dest / f"{safe_title}.{ext}")
-            ok = await self._download_file(url, audio_path)
-            if not ok:
-                audio_path = None
-        if not audio_path:
-            hint = ""
+        if resolved is None:
+            fail_reason = "无法获取音频URL（可能需要VIP/付费授权，或接口限流）"
             if not self.is_logged_in:
-                hint = "（提示：登录网易云账号后可下载 VIP 歌曲）"
+                fail_reason += "（提示：登录网易云账号后可下载 VIP 歌曲）"
+        else:
+            url, ext, trial_secs = resolved
+            if trial_secs is not None:
+                fail_reason = (
+                    f"当前账号仅能获取约{trial_secs:.0f}秒的试听片段（VIP歌曲），已跳过；"
+                    "请登录VIP账号或换源重搜下载"
+                )
+            else:
+                audio_path = str(dest / f"{safe_title}.{ext}")
+                ok, dl_err = await self._download_file(url, audio_path)
+                if not ok:
+                    audio_path = None
+                    fail_reason = dl_err or "音频下载失败"
+
+        # 2. 下载后校验：可解码 + 实测时长与预期比对
+        actual_duration: Optional[float] = None
+        if audio_path:
+            v_ok, actual_duration, v_err = await validate_audio_file(
+                audio_path, meta.duration
+            )
+            if not v_ok:
+                logger.warning("网易云音频校验失败 %s: %s", audio_path, v_err)
+                self._remove_file(audio_path)
+                audio_path = None
+                fail_reason = v_err
+
+        if not audio_path:
             return DownloadResult(
                 meta=meta, audio_path="", success=False,
-                error=f"无法获取音频URL（可能需要VIP/付费授权，或接口限流）{hint}",
+                error=fail_reason or "下载失败",
             )
 
-        # 2. 下载歌词（失败不影响音频）
+        # 3. 下载歌词（失败不影响音频）
         lrc_path: Optional[str] = None
         lrc_format: Optional[str] = None
         lrc_text, yrc_text = await self.get_lyric(song_id)
@@ -434,31 +558,31 @@ class NeteaseProvider:
                 logger.warning("保存歌词失败: %s", e)
                 lrc_path = None
 
-        # 3. 补全元数据（搜索结果可能缺字段）
-        if not meta.duration or not meta.album:
-            detail = await self.get_detail(song_id)
-            if detail:
-                if not meta.duration and detail.get("duration"):
-                    meta.duration = detail["duration"] / 1000.0
-                if not meta.album and detail.get("album"):
-                    meta.album = detail["album"].get("name")
-                if not meta.cover_url and detail.get("album"):
-                    meta.cover_url = (detail["album"].get("picUrl")
-                                      or detail["album"].get("picStr"))
+        # 实测时长比 API 元数据更可信，覆盖之
+        if actual_duration:
+            meta.duration = actual_duration
 
-        logger.info("网易云下载完成: %s - %s (audio=%s, lrc=%s)",
-                    meta.title, meta.artist, bool(audio_path), lrc_format)
+        logger.info("网易云下载完成: %s - %s (audio=%s, lrc=%s, 实测时长=%.0fs)",
+                    meta.title, meta.artist, bool(audio_path), lrc_format,
+                    actual_duration or -1)
         return DownloadResult(
             meta=meta,
             audio_path=audio_path,
             lrc_path=lrc_path,
             lrc_format=lrc_format,
             success=True,
+            actual_duration=actual_duration,
         )
 
-    async def _download_file(self, url: str, dest: str) -> bool:
-        """流式下载文件。"""
-        cli = await self._get_client()
+    @staticmethod
+    def _remove_file(path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    async def _download_file(self, url: str, dest: str) -> tuple[bool, Optional[str]]:
+        """流式下载文件。返回 (ok, error)。"""
         try:
             # 下载用独立 client（url 是绝对地址，base_url 不影响）
             async with httpx.AsyncClient(
@@ -467,19 +591,26 @@ class NeteaseProvider:
                 with open(dest, "wb") as f:
                     async with dl_cli.stream("GET", url) as resp:
                         resp.raise_for_status()
+                        # 拦截以 HTML/JSON 返回的错误页（对无权限歌曲的直链会这样）
+                        ctype = (resp.headers.get("content-type") or "")
+                        ctype = ctype.split(";")[0].strip().lower()
+                        if ctype.startswith("text/") or ctype in (
+                            "application/json", "application/xhtml+xml",
+                        ):
+                            raise ValueError(f"接口返回非音频内容 (content-type={ctype})")
                         async for chunk in resp.aiter_bytes(65536):
                             f.write(chunk)
             # 校验大小
             if os.path.getsize(dest) < 1024:
                 logger.warning("下载文件过小，可能无效: %s", dest)
                 os.remove(dest)
-                return False
-            return True
+                return False, "下载文件过小，可能无效（接口未返回音频）"
+            return True, None
         except Exception as e:
             logger.error("下载失败 %s: %s", url[:60], e)
             if os.path.exists(dest):
                 os.remove(dest)
-            return False
+            return False, f"音频下载失败: {e}"
 
 
 # 注册单例

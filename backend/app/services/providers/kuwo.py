@@ -37,6 +37,7 @@ from app.services.providers.base import (
     SongMeta,
     register_provider,
 )
+from app.services.providers.validate import validate_audio_file
 
 logger = get_logger(__name__)
 
@@ -382,41 +383,17 @@ class KuwoProvider:
 
     # ---------- 下载 ----------
     async def download(self, meta: SongMeta, dest_dir: str) -> DownloadResult:
-        """下载音频 + 歌词到本地。"""
+        """下载音频 + 歌词到本地。
+
+        下载前补全元数据（时长用作校验基准），下载后校验文件
+        （可解码 + 实测时长比对），拦截截断/损坏文件。
+        """
         dest = Path(dest_dir)
         dest.mkdir(parents=True, exist_ok=True)
         rid = meta.source_id
         safe_title = "".join(c for c in meta.title if c not in '<>:"/\\|?*')[:60] or rid
 
-        # 1. 下载音频
-        audio_path: Optional[str] = None
-        url = await self.get_audio_url(rid)
-        if url:
-            audio_path = str(dest / f"{safe_title}.mp3")
-            ok = await self._download_file(url, audio_path)
-            if not ok:
-                audio_path = None
-        if not audio_path:
-            hint = "（可能为付费/无版权歌曲，建议改用 netease 源）"
-            return DownloadResult(
-                meta=meta, audio_path="", success=False,
-                error=f"无法获取酷我音频URL{hint}",
-            )
-
-        # 2. 下载歌词（失败不影响音频）
-        lrc_path: Optional[str] = None
-        lrc_format: Optional[str] = None
-        lrc_text = await self.get_lyric(rid)
-        if lrc_text:
-            lrc_path = str(dest / f"{safe_title}.lrc")
-            try:
-                Path(lrc_path).write_text(lrc_text, encoding="utf-8")
-                lrc_format = "lrc"
-            except Exception as e:
-                logger.warning("保存酷我歌词失败: %s", e)
-                lrc_path = None
-
-        # 3. 补全元数据（搜索结果可能缺字段）
+        # 0. 补全元数据（时长必须在下载前拿到，用作校验基准）
         if not meta.duration or not meta.album or not meta.cover_url:
             detail = await self.get_detail(rid)
             if detail:
@@ -429,14 +406,67 @@ class KuwoProvider:
                     if pic:
                         meta.cover_url = pic
 
-        logger.info("酷我下载完成: %s - %s (audio=%s, lrc=%s)",
-                    meta.title, meta.artist, bool(audio_path), lrc_format)
+        # 1. 下载音频
+        audio_path: Optional[str] = None
+        fail_reason: Optional[str] = None
+        url = await self.get_audio_url(rid)
+        if not url:
+            fail_reason = "无法获取酷我音频URL（可能为付费/无版权歌曲，建议改用网易云源或登录后重试）"
+        else:
+            audio_path = str(dest / f"{safe_title}.mp3")
+            ok = await self._download_file(url, audio_path)
+            if not ok:
+                audio_path = None
+                fail_reason = "音频下载失败"
+
+        # 2. 下载后校验：可解码 + 实测时长与预期比对
+        actual_duration: Optional[float] = None
+        if audio_path:
+            v_ok, actual_duration, v_err = await validate_audio_file(
+                audio_path, meta.duration
+            )
+            if not v_ok:
+                logger.warning("酷我音频校验失败 %s: %s", audio_path, v_err)
+                try:
+                    os.remove(audio_path)
+                except OSError:
+                    pass
+                audio_path = None
+                fail_reason = v_err
+
+        if not audio_path:
+            return DownloadResult(
+                meta=meta, audio_path="", success=False,
+                error=fail_reason or "下载失败",
+            )
+
+        # 3. 下载歌词（失败不影响音频）
+        lrc_path: Optional[str] = None
+        lrc_format: Optional[str] = None
+        lrc_text = await self.get_lyric(rid)
+        if lrc_text:
+            lrc_path = str(dest / f"{safe_title}.lrc")
+            try:
+                Path(lrc_path).write_text(lrc_text, encoding="utf-8")
+                lrc_format = "lrc"
+            except Exception as e:
+                logger.warning("保存酷我歌词失败: %s", e)
+                lrc_path = None
+
+        # 实测时长比搜索元数据更可信，覆盖之
+        if actual_duration:
+            meta.duration = actual_duration
+
+        logger.info("酷我下载完成: %s - %s (audio=%s, lrc=%s, 实测时长=%.0fs)",
+                    meta.title, meta.artist, bool(audio_path), lrc_format,
+                    actual_duration or -1)
         return DownloadResult(
             meta=meta,
             audio_path=audio_path,
             lrc_path=lrc_path,
             lrc_format=lrc_format,
             success=True,
+            actual_duration=actual_duration,
         )
 
     async def _download_file(self, url: str, dest: str) -> bool:
