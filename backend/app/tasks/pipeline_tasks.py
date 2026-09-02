@@ -168,7 +168,7 @@ async def _stage_crawl(
                     song.audio_path = result.audio_path
                     song.lrc_path = result.lrc_path
                     song.lrc_format = result.lrc_format
-                    song.duration = result.meta.duration or song.duration
+                    song.duration = result.actual_duration or result.meta.duration or song.duration
                     song.album = result.meta.album or song.album
                     song.status = "ready"
                     song_ids.append(sid)

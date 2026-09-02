@@ -216,6 +216,16 @@ export default function SongsPage() {
     }
   };
 
+  // 换源重搜：失败歌曲一键切到另一个源（网易云↔酷我）搜索同歌名歌曲
+  const handleResearchOtherSource = (song: Song) => {
+    setSearchKw(`${song.title}${song.artist ? ` ${song.artist}` : ''}`.trim());
+    setSearchSrc(song.source === 'netease' ? 'kuwo' : 'netease');
+    setSearchOpen(true);
+    setSearchStep('input');
+    setSearchResults([]);
+    setSelectedMetaKeys([]);
+  };
+
   // 追踪当前下载任务，完成后弹通知（感知跳过/失败，不必切到任务页看日志）
   const [downloadJobId, setDownloadJobId] = useState<string | null>(null);
   const trackedJob = useJobsStore((s) => (downloadJobId ? s.jobs[downloadJobId] : undefined));
@@ -232,7 +242,7 @@ export default function SongsPage() {
       notification[hasIssue ? 'warning' : 'success']({
         message: `下载完成：✓${downloaded} 成功 · ${skipped} 跳过 · ${failed} 失败`,
         description: hasIssue
-          ? '失败项可能为付费/无版权，可在列表查看「错误」状态，或改用网易云源重试'
+          ? '失败项可悬停曲库中的「错误」标签查看原因，或点该行「换源重搜」用另一源重新下载'
           : undefined,
         duration: hasIssue ? 0 : 4.5,
       });
@@ -349,9 +359,17 @@ export default function SongsPage() {
     onError: (e: Error) => message.error(e.message),
   });
 
-  const statusTag = (s: Song['status']) => {
+  const statusTag = (s: Song['status'], song?: Song) => {
     const map: Record<string, string> = { pending: 'default', ready: 'success', error: 'error' };
-    return <Tag color={map[s]}>{s === 'ready' ? '就绪' : s === 'pending' ? '待下载' : '错误'}</Tag>;
+    const label = s === 'ready' ? '就绪' : s === 'pending' ? '待下载' : '错误';
+    if (s === 'error' && song?.error) {
+      return (
+        <Tooltip title={song.error} placement="topLeft">
+          <Tag color={map[s]}>{label}</Tag>
+        </Tooltip>
+      );
+    }
+    return <Tag color={map[s]}>{label}</Tag>;
   };
 
   const fmtTime = (sec: number) => {
@@ -511,10 +529,20 @@ export default function SongsPage() {
           {
             title: '热度', dataIndex: 'heat', width: 80, sorter: (a, b) => a.heat - b.heat,
           },
-          { title: '状态', dataIndex: 'status', width: 90, render: statusTag },
+          { title: '状态', dataIndex: 'status', width: 90, render: (_, r) => statusTag(r.status, r) },
           {
-            title: '操作', width: 160, render: (_, r) => (
+            title: '操作', width: 210, render: (_, r) => (
               <Space size="small">
+                {r.status === 'error' && r.source !== 'local' && (
+                  <Tooltip title={`用${r.source === 'netease' ? '酷我' : '网易云'}源重新搜索这首歌`}>
+                    <Button
+                      type="link" size="small"
+                      onClick={() => handleResearchOtherSource(r)}
+                    >
+                      换源重搜
+                    </Button>
+                  </Tooltip>
+                )}
                 <Tooltip title="在资源管理器中打开音频文件">
                   <Button
                     type="link" size="small"
@@ -617,7 +645,7 @@ export default function SongsPage() {
             />
             <Tag color="warning">⚠️ 仅限个人使用，公开分发需版权授权</Tag>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              ℹ️ 搜索后可在结果中选择需要下载的歌曲
+              ℹ️ 搜索结果会标注可下载性（可下载 / 需VIP / 仅试听 / 无版权），不可下载的将无法勾选
             </Typography.Text>
 
             {/* 网易云登录（仅 netease 源；酷我免登录） */}
@@ -732,9 +760,13 @@ export default function SongsPage() {
                 size="small"
                 onClick={() =>
                   setSelectedMetaKeys(
-                    // 已入库（有音频）的自动排除，避免重复下载
+                    // 已入库（有音频）和不可下载（需VIP/仅试听/无版权）的自动排除
                     searchResults
-                      .filter((m) => !m.local_match?.has_audio)
+                      .filter(
+                        (m) =>
+                          !m.local_match?.has_audio &&
+                          !['vip', 'trial', 'unavailable'].includes(m.playability?.status || '')
+                      )
                       .map((m) => `${m.source}:${m.source_id}`)
                   )
                 }
@@ -752,6 +784,11 @@ export default function SongsPage() {
                   🎧 {searchResults.filter((m) => m.local_match?.has_audio).length} 首已入库（试听的是本地音频），全选时已自动排除
                 </Typography.Text>
               )}
+              {searchResults.some((m) => ['vip', 'trial', 'unavailable'].includes(m.playability?.status || '')) && (
+                <Typography.Text type="warning" style={{ lineHeight: '24px', fontSize: 12 }}>
+                  🚫 {searchResults.filter((m) => ['vip', 'trial', 'unavailable'].includes(m.playability?.status || '')).length} 首当前账号不可下载（见「类型」标记），全选时已自动排除
+                </Typography.Text>
+              )}
             </div>
             <Table<SongMeta>
               rowKey={(r) => `${r.source}:${r.source_id}`}
@@ -764,6 +801,10 @@ export default function SongsPage() {
                 onChange: (keys) => setSelectedMetaKeys(keys as string[]),
                 // 再次搜索后结果集替换，保留之前勾选（可跨搜索累计下载）
                 preserveSelectedRowKeys: true,
+                // 预检判定不可下载的（仅试听/无版权）直接禁选
+                getCheckboxProps: (r) => ({
+                  disabled: ['trial', 'unavailable'].includes(r.playability?.status || ''),
+                }),
               }}
               columns={[
                 {
@@ -823,8 +864,25 @@ export default function SongsPage() {
                       : '-',
                 },
                 {
-                  title: '类型', width: 70,
+                  title: '类型', width: 76,
                   render: (_: any, r: SongMeta) => {
+                    // 网易云：可播放性预检结果（搜索阶段批量判定）
+                    const p = r.playability;
+                    if (p) {
+                      const cfg: Record<string, { color: string; label: string }> = {
+                        ok: { color: 'green', label: '可下载' },
+                        vip: { color: 'orange', label: '需VIP' },
+                        trial: { color: 'red', label: '仅试听' },
+                        unavailable: { color: 'default', label: '无版权' },
+                      };
+                      const c = cfg[p.status] || { color: 'default', label: '-' };
+                      return (
+                        <Tooltip title={p.message || c.label}>
+                          <Tag color={c.color} style={{ marginInlineEnd: 0 }}>{c.label}</Tag>
+                        </Tooltip>
+                      );
+                    }
+                    // 酷我：沿用搜索返回的 pay/free 标记
                     if (r.tags?.includes('free')) return <Tag color="green">免费</Tag>;
                     if (r.tags?.includes('pay')) return <Tag color="orange">付费</Tag>;
                     return <Typography.Text type="secondary" style={{ fontSize: 12 }}>-</Typography.Text>;
