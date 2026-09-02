@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import dayjs from 'dayjs';
 import {
   Button,
   Drawer,
@@ -312,6 +313,10 @@ export default function ClipsPage() {
           },
           { title: '状态', width: 100, render: (_, r) => clipStatus(r) },
           {
+            title: '创建时间', dataIndex: 'created_at', width: 150, render: (v) =>
+              v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
+          },
+          {
             title: '操作', width: 200, render: (_, r) => (
               <Space size="small">
                 <Tooltip title="预览播放">
@@ -517,6 +522,11 @@ export default function ClipsPage() {
               {previewClip.ratio} · {previewClip.width}×{previewClip.height} ·{' '}
               {previewClip.duration?.toFixed(1)}s · {previewClip.mode === 'high_chorus' ? '高潮截取' : '完整播放'}
             </Typography.Text>
+            {previewClip.created_at && (
+              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                创建于 {dayjs(previewClip.created_at).format('YYYY-MM-DD HH:mm:ss')}
+              </Typography.Text>
+            )}
           </div>
         )}
       </Drawer>

@@ -1,4 +1,5 @@
 import { useEffect, useState, type Key } from 'react';
+import dayjs from 'dayjs';
 import {
   Button,
   Drawer,
@@ -284,6 +285,10 @@ export default function MixPage() {
             title: '总时长', width: 90, render: (_, r) => fmtDur(r.total_duration),
           },
           { title: '状态', dataIndex: 'status', width: 90, render: (_, r) => statusTag(r.status) },
+          {
+            title: '创建时间', dataIndex: 'created_at', width: 150, render: (v) =>
+              v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
+          },
           {
             title: '操作', width: 340, render: (_, r) => (
               <Space size="small" wrap>
@@ -595,6 +600,11 @@ export default function MixPage() {
               {detailProject.ratio} · {detailProject.clip_count} 个片段 ·{' '}
               {fmtDur(detailProject.total_duration)}
             </Typography.Text>
+            {detailProject.created_at && (
+              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                创建于 {dayjs(detailProject.created_at).format('YYYY-MM-DD HH:mm:ss')}
+              </Typography.Text>
+            )}
             {detailProject.output_local_path && (
               <div style={{
                 marginTop: 12,
