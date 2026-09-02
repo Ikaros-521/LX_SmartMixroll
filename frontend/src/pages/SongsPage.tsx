@@ -39,7 +39,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export default function SongsPage() {
   const qc = useQueryClient();
-  const { message, notification } = App.useApp();
+  const { message, notification, modal } = App.useApp();
   const [filters, setFilters] = useState<{ keyword?: string; source?: string; status?: string }>({});
   const [page, setPage] = useState(1);
 
@@ -112,7 +112,7 @@ export default function SongsPage() {
     }
   };
 
-  // 搜索结果中的试听播放
+  // 搜索结果中的试听播放（已入库的直接播本地文件，其余走在线试听）
   const handlePreviewPlay = async (meta: SongMeta) => {
     const key = `${meta.source}:${meta.source_id}`;
     const audio = previewAudioRef.current;
@@ -134,8 +134,13 @@ export default function SongsPage() {
     setPreviewLoadingKey(key);
 
     try {
-      const res = await songsApi.previewUrl(meta.source, meta.source_id);
-      audio.src = res.url;
+      const lm = meta.local_match;
+      if (lm?.has_audio) {
+        audio.src = songsApi.audioUrl(lm.id);
+      } else {
+        const res = await songsApi.previewUrl(meta.source, meta.source_id);
+        audio.src = res.url;
+      }
       audio.play().catch(() => message.error('试听播放失败'));
       setPreviewPlayingKey(key);
     } catch (e: any) {
@@ -240,7 +245,7 @@ export default function SongsPage() {
     setDownloadJobId(null);
   }, [trackedJob, notification]);
 
-  // 阶段2：下载选中
+  // 阶段2：下载选中（含已入库的先二次确认，避免重复下载）
   const downloadBatchMut = useMutation({
     mutationFn: () => {
       const selected = searchResults.filter((m) =>
@@ -259,6 +264,23 @@ export default function SongsPage() {
     },
     onError: (e: Error) => message.error(e.message),
   });
+
+  const handleDownloadClick = () => {
+    const dupCount = searchResults.filter(
+      (m) => selectedMetaKeys.includes(`${m.source}:${m.source_id}`) && m.local_match?.has_audio
+    ).length;
+    if (dupCount > 0) {
+      modal.confirm({
+        title: `选中的 ${dupCount} 首歌曲已在曲库中`,
+        content: '这些歌可直接在结果中试听本地音频，无需重复下载。确定仍要下载吗？',
+        okText: '仍要下载',
+        cancelText: '返回检查',
+        onOk: () => downloadBatchMut.mutate(),
+      });
+      return;
+    }
+    downloadBatchMut.mutate();
+  };
 
   const importMut = useMutation({
     mutationFn: () => songsApi.importLocal({
@@ -568,13 +590,13 @@ export default function SongsPage() {
                   type="primary"
                   disabled={selectedMetaKeys.length === 0}
                   loading={downloadBatchMut.isPending}
-                  onClick={() => downloadBatchMut.mutate()}
+                  onClick={handleDownloadClick}
                 >
                   下载选中{selectedMetaKeys.length > 0 && ` (${selectedMetaKeys.length})`}
                 </Button>,
               ]
         }
-        width={searchStep === 'results' ? 720 : 480}
+        width={searchStep === 'results' ? 760 : 480}
       >
         {searchStep === 'input' ? (
           <Space direction="vertical" style={{ width: '100%' }}>
@@ -705,12 +727,15 @@ export default function SongsPage() {
           </Space>
         ) : (
           <div>
-            <div style={{ marginBottom: 12, display: 'flex', gap: 8 }}>
+            <div style={{ marginBottom: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <Button
                 size="small"
                 onClick={() =>
                   setSelectedMetaKeys(
-                    searchResults.map((m) => `${m.source}:${m.source_id}`)
+                    // 已入库（有音频）的自动排除，避免重复下载
+                    searchResults
+                      .filter((m) => !m.local_match?.has_audio)
+                      .map((m) => `${m.source}:${m.source_id}`)
                   )
                 }
               >
@@ -722,6 +747,11 @@ export default function SongsPage() {
               <Typography.Text type="secondary" style={{ lineHeight: '24px' }}>
                 已选 {selectedMetaKeys.length} / {searchResults.length} 首
               </Typography.Text>
+              {searchResults.some((m) => m.local_match?.has_audio) && (
+                <Typography.Text type="warning" style={{ lineHeight: '24px', fontSize: 12 }}>
+                  🎧 {searchResults.filter((m) => m.local_match?.has_audio).length} 首已入库（试听的是本地音频），全选时已自动排除
+                </Typography.Text>
+              )}
             </div>
             <Table<SongMeta>
               rowKey={(r) => `${r.source}:${r.source_id}`}
@@ -742,21 +772,49 @@ export default function SongsPage() {
                     const key = `${r.source}:${r.source_id}`;
                     const loading = previewLoadingKey === key;
                     const playing = previewPlayingKey === key;
+                    const isLocal = !!r.local_match?.has_audio;
                     return (
-                      <Button
-                        type="text"
-                        size="small"
-                        loading={loading}
-                        icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-                        style={{ color: playing ? '#1677ff' : undefined, fontSize: 18 }}
-                        onClick={() => handlePreviewPlay(r)}
-                      />
+                      <Tooltip title={isLocal ? '试听本地已入库音频' : '在线试听'}>
+                        <Button
+                          type="text"
+                          size="small"
+                          loading={loading}
+                          icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                          style={{ color: playing ? '#1677ff' : undefined, fontSize: 18 }}
+                          onClick={() => handlePreviewPlay(r)}
+                        />
+                      </Tooltip>
                     );
                   },
                 },
-                { title: '标题', dataIndex: 'title', ellipsis: true, width: 180 },
-                { title: '歌手', dataIndex: 'artist', width: 120 },
-                { title: '专辑', dataIndex: 'album', width: 140, ellipsis: true },
+                {
+                  title: '标题', dataIndex: 'title', ellipsis: true, width: 190,
+                  render: (v: string, r: SongMeta) => {
+                    const lm = r.local_match;
+                    if (!lm) return v;
+                    const sameTitle =
+                      lm.title.replace(/\s+/g, '').toLowerCase() === v.replace(/\s+/g, '').toLowerCase();
+                    const matchLabel =
+                      lm.match === 'fuzzy' ? '标题相似' : lm.match === 'title' ? '同名' : '同一首歌';
+                    const tip = lm.has_audio
+                      ? `已入库：${lm.title}${lm.artist ? ` - ${lm.artist}` : ''}（${SOURCE_LABELS[lm.source] || lm.source}，${matchLabel}），点击左侧按钮试听本地音频`
+                      : `曲库中已有该歌记录（${lm.title}，状态：${lm.status === 'pending' ? '待下载' : '下载失败'}），重新下载会复用该记录`;
+                    return (
+                      <Space size={4} style={{ maxWidth: '100%' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {v}
+                        </span>
+                        <Tooltip title={sameTitle ? tip : `${tip}；本地标题与搜索结果不完全一致，请确认是否同一首`}>
+                          <Tag color={lm.has_audio ? 'green' : 'orange'} style={{ marginInlineEnd: 0 }}>
+                            {lm.has_audio ? '已入库' : '曾入库'}
+                          </Tag>
+                        </Tooltip>
+                      </Space>
+                    );
+                  },
+                },
+                { title: '歌手', dataIndex: 'artist', width: 100, ellipsis: true },
+                { title: '专辑', dataIndex: 'album', width: 100, ellipsis: true },
                 {
                   title: '时长', width: 70,
                   render: (_, r) =>

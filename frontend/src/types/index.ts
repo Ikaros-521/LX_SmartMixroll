@@ -1,5 +1,16 @@
 // 后端 API 对应的类型定义
 
+// 搜索结果命中的本地曲库记录（避免重复下载）
+export interface SongLocalMatch {
+  id: string;
+  title: string;
+  artist: string | null;
+  source: string;
+  status: 'pending' | 'ready' | 'error';
+  has_audio: boolean;
+  match: 'exact' | 'title' | 'fuzzy';
+}
+
 export interface SongMeta {
   source: string;
   source_id: string;
@@ -10,6 +21,7 @@ export interface SongMeta {
   cover_url: string | null;
   heat: number;
   tags: string[];
+  local_match?: SongLocalMatch | null;
 }
 
 export interface Song {
