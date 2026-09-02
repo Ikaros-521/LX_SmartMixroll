@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import dayjs from 'dayjs';
 import {
   Button,
   Form,
@@ -530,6 +531,10 @@ export default function SongsPage() {
             title: '热度', dataIndex: 'heat', width: 80, sorter: (a, b) => a.heat - b.heat,
           },
           { title: '状态', dataIndex: 'status', width: 90, render: (_, r) => statusTag(r.status, r) },
+          {
+            title: '创建时间', dataIndex: 'created_at', width: 150, render: (v) =>
+              v ? dayjs(v).format('MM-DD HH:mm:ss') : '-',
+          },
           {
             title: '操作', width: 210, render: (_, r) => (
               <Space size="small">
