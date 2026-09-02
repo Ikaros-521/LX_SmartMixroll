@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -178,9 +179,37 @@ async def get_preview_url(source: str, source_id: str) -> dict:
     return {"url": url}
 
 
+def _norm_title(t: str | None) -> str:
+    """标题规范化：去空白+小写，用于本地同名/互含匹配。"""
+    if not t:
+        return ""
+    return re.sub(r"\s+", "", t.strip().lower())
+
+
+def _local_match_rank(m_source: str, m_source_id: str, m_title: str, row) -> Optional[tuple[str, int]]:
+    """计算搜索结果与本地歌曲的匹配等级：exact(3) > 同名(2) > 标题互含(1)。"""
+    if m_source == row.source and m_source_id == row.source_id:
+        return ("exact", 3)
+    nt_m, nt_l = _norm_title(m_title), _norm_title(row.title)
+    if not nt_m or not nt_l:
+        return None
+    if nt_m == nt_l:
+        return ("title", 2)
+    # 较短一方至少 2 字符才做互含，避免单字误报
+    if len(nt_m) >= 2 and len(nt_l) >= 2 and (nt_m in nt_l or nt_l in nt_m):
+        return ("fuzzy", 1)
+    return None
+
+
 @router.post("/search-preview")
-async def search_preview(body: SongSearchPreviewRequest) -> dict:
-    """纯搜索预览：调用音乐源搜索，直接返回结果列表（不写库、不创建任务）。"""
+async def search_preview(
+    body: SongSearchPreviewRequest, session: AsyncSession = Depends(DbSession)
+) -> dict:
+    """纯搜索预览：调用音乐源搜索，直接返回结果列表（不写库、不创建任务）。
+
+    同时与本地曲库匹配（source+source_id 精确 / 标题同名或互含），
+    每条结果附带 local_match，前端据此标记"已入库"并直接试听本地音频，避免重复下载。
+    """
     from app.services.providers import get_provider
 
     provider = get_provider(body.source)
@@ -192,8 +221,35 @@ async def search_preview(body: SongSearchPreviewRequest) -> dict:
     except Exception as e:
         raise HTTPException(500, f"搜索失败: {e}")
 
-    songs = [
-        {
+    # 个人曲库量级小，取必要列全量内存匹配
+    rows = (
+        await session.execute(
+            select(
+                Song.id,
+                Song.source,
+                Song.source_id,
+                Song.title,
+                Song.artist,
+                Song.status,
+                Song.audio_path,
+            )
+        )
+    ).all()
+
+    songs = []
+    for m in metas:
+        # 选最佳匹配：可试听（ready 且有音频）优先，其次匹配等级高的
+        best: Optional[tuple[bool, int, str, Any]] = None
+        for row in rows:
+            matched = _local_match_rank(m.source, m.source_id, m.title, row)
+            if matched is None:
+                continue
+            _, rank = matched
+            has_audio = row.status == "ready" and bool(row.audio_path)
+            if best is None or (has_audio, rank) > (best[0], best[1]):
+                best = (has_audio, rank, matched[0], row)
+
+        entry = {
             "source": m.source,
             "source_id": m.source_id,
             "title": m.title,
@@ -204,8 +260,18 @@ async def search_preview(body: SongSearchPreviewRequest) -> dict:
             "heat": m.heat,
             "tags": m.tags,
         }
-        for m in metas
-    ]
+        if best is not None:
+            _, _, match_type, row = best
+            entry["local_match"] = {
+                "id": row.id,
+                "title": row.title,
+                "artist": row.artist,
+                "source": row.source,
+                "status": row.status,
+                "has_audio": row.status == "ready" and bool(row.audio_path),
+                "match": match_type,
+            }
+        songs.append(entry)
     return {"songs": songs, "total": len(songs)}
 
 
