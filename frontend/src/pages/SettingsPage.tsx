@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Button, Card, Form, Input, InputNumber, Select, Switch, Tooltip, Typography, Alert, Space, Divider, message, Modal } from 'antd';
+import { App, Button, Card, Form, Input, InputNumber, Select, Switch, Tooltip, Typography, Alert, Space, Divider, Modal } from 'antd';
 import { QuestionCircleOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { settingsApi, type SettingsResponse, type SettingsUpdate } from '@/api/settings';
@@ -13,6 +13,7 @@ const PRESET_OPTIONS = [
 export default function SettingsPage() {
   const qc = useQueryClient();
   const [form] = Form.useForm();
+  const { message } = App.useApp();
 
   // 读取当前设置
   const { data, isLoading } = useQuery({
