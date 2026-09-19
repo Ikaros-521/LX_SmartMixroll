@@ -21,6 +21,7 @@ JOB_CRAWL_WALLPAPER = "crawl_wallpaper"
 JOB_DOWNLOAD_WALLPAPERS = "download_wallpapers"
 JOB_RENDER_CLIP = "render_clip"
 JOB_RENDER_MIX = "render_mix"
+JOB_LLM_AUTO_MIX = "llm_auto_mix"  # AI 自动选歌 + 建项目（可选自动合成）
 JOB_PIPELINE = "pipeline"
 JOB_AGENT = "agent"
 JOB_GENERATE_PUBLISH_INFO = "generate_publish_info"
