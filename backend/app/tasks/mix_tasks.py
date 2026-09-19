@@ -14,9 +14,11 @@ from app.core.config import media_subdir
 from app.core.logging import get_logger
 from app.db.session import db_session
 from app.models import Clip, MixItem, MixProject, Song
-from app.models.job import JOB_RENDER_MIX
+from app.models.job import JOB_LLM_AUTO_MIX, JOB_RENDER_MIX
 from app.services.mix import MixRule, build_intro, concat_clips, select_clips, total_duration
+from app.services.mix.auto_selector import auto_select, fallback_title
 from app.services.publish.cover_builder import generate_covers
+from app.services.publish.info_generator import generate_publish_info
 from app.tasks.task_manager import task_manager
 
 logger = get_logger(__name__)
@@ -234,5 +236,105 @@ async def _build_intro_stage(
     return intro_path
 
 
+async def llm_auto_mix_task(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """AI 自动混排：LLM 选歌编排 → 建项目 → 生成标题/简介/标签 → 可选自动合成。
+
+    payload:
+      - count: 要选的歌曲数量
+      - prompt: 需求描述（选填）
+      - ratio / transition / transition_duration: 项目参数
+      - auto_render: 选好后是否自动提交合成任务
+    """
+    count = int(payload["count"])
+    prompt = (payload.get("prompt") or "").strip() or None
+    ratio = payload.get("ratio") or "16:9"
+    transition = payload.get("transition") or "xfade"
+    transition_duration = float(payload.get("transition_duration", 0.5))
+    auto_render = bool(payload.get("auto_render", True))
+
+    logger.info("[llm_auto_mix %s] count=%s ratio=%s prompt=%s",
+                job_id, count, ratio, (prompt or "")[:50])
+
+    # 1. AI 选歌（LLM 不可用/输出异常时内部已兜底，不会抛错）
+    await task_manager.update_progress(job_id, 0.05, "读取本地曲库")
+    async with db_session() as s:
+        selection = await auto_select(s, count=count, prompt=prompt, ratio=ratio)
+    if not selection.clip_ids:
+        raise ValueError(selection.warning or "没有可选的已就绪片段")
+    logger.info("[llm_auto_mix %s] AI 选中 %d 首", job_id, len(selection.clip_ids))
+
+    # 2. 取选中歌曲的元数据（用于项目名兜底 + 文案生成）
+    async with db_session() as s:
+        rows = await s.execute(
+            sa.select(Clip, Song)
+            .join(Song, Clip.song_id == Song.id)
+            .where(Clip.id.in_(selection.clip_ids))
+        )
+        by_clip = {c.id: song for c, song in rows.all()}
+    songs = [
+        {"title": by_clip[cid].title, "artist": by_clip[cid].artist, "style": by_clip[cid].style}
+        for cid in selection.clip_ids if cid in by_clip
+    ]
+
+    name = selection.mix_title or fallback_title(songs)
+
+    # 3. 创建项目：AI 编排顺序直接作为 custom_order（候选已按宽高比预筛过）
+    await task_manager.update_progress(job_id, 0.35, f"已选 {len(selection.clip_ids)} 首，创建项目")
+    rule = {
+        "filter": {"ratio": ratio},
+        "sort": "custom",
+        "custom_order": selection.clip_ids,
+        "ratio": ratio,
+        "transition": transition,
+        "transition_duration": transition_duration,
+        "intro_cover": True,
+        "intro_duration": 2.0,
+    }
+    async with db_session() as s:
+        proj = MixProject(
+            name=name, ratio=ratio,
+            rule_json=json.dumps(rule, ensure_ascii=False),
+            status="draft",
+        )
+        s.add(proj)
+        await s.commit()
+        await s.refresh(proj)
+        project_id = proj.id
+
+    # 4. 生成发布文案（内部有兜底，不抛错）
+    await task_manager.update_progress(job_id, 0.5, "AI 生成标题 / 简介 / 标签")
+    info = await generate_publish_info(name, songs)
+    async with db_session() as s:
+        await s.execute(
+            sa.update(MixProject).where(MixProject.id == project_id).values(
+                publish_title=info.title or None,
+                publish_description=info.description or None,
+                publish_tags_json=json.dumps(info.tags, ensure_ascii=False) if info.tags else None,
+            )
+        )
+        await s.commit()
+
+    # 5. 可选自动合成（封面会在合成时随封面片头一起生成）
+    render_job_id = None
+    if auto_render:
+        await task_manager.update_progress(job_id, 0.85, "提交合成任务")
+        render_job_id = await task_manager.submit(JOB_RENDER_MIX, {"project_id": project_id})
+
+    await task_manager.update_progress(job_id, 0.95, "完成")
+    result: dict[str, Any] = {
+        "project_id": project_id,
+        "name": name,
+        "count": len(selection.clip_ids),
+        "render_job_id": render_job_id,
+    }
+    if selection.note:
+        result["note"] = selection.note
+    warnings = [w for w in (selection.warning, info.error) if w]
+    if warnings:
+        result["warning"] = "；".join(warnings)
+    return result
+
+
 def register() -> None:
     task_manager.register(JOB_RENDER_MIX, render_mix)
+    task_manager.register(JOB_LLM_AUTO_MIX, llm_auto_mix_task)

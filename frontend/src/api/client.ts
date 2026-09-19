@@ -22,6 +22,7 @@ export const JOB_TYPE_LABEL: Record<string, string> = {
   download_wallpapers: '下载素材',
   render_clip: '合成片段',
   render_mix: '混排拼接',
+  llm_auto_mix: 'AI 自动混排',
   pipeline: '流水线',
   agent: 'AI导演',
   generate_publish_info: '生成发布信息',

@@ -60,6 +60,19 @@ export const mixApi = {
       .post<{ name: string; count: number; warning?: string }>('/mix/suggest-name', rule)
       .then((r) => r.data),
 
+  /** AI 自动混排：按数量/需求描述让 LLM 选歌建项目（后台任务，进度走 SSE） */
+  autoCreate: (data: {
+    count: number;
+    prompt?: string;
+    ratio: '16:9' | '9:16';
+    transition?: string;
+    transition_duration?: number;
+    auto_render?: boolean;
+  }) =>
+    api
+      .post<{ job_id: string; ok: boolean }>('/mix/auto-create', data)
+      .then((r) => r.data),
+
   reorder: (id: string, items: { item_id: string; order?: number; transition?: string }[]) =>
     api.patch(`/mix/${id}/items`, items).then((r) => r.data),
 };

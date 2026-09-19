@@ -15,15 +15,17 @@ import {
   Tag,
   Typography,
   Tooltip,
+  Alert,
   App,
 } from 'antd';
 import {
   DownloadOutlined, PlayCircleOutlined, EyeOutlined, ShareAltOutlined,
-  FolderOpenOutlined, CopyOutlined, ThunderboltOutlined,
+  FolderOpenOutlined, CopyOutlined, ThunderboltOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
 import { clipsApi } from '@/api/clips';
+import { jobsApi } from '@/api/jobs';
 import { RefreshButton } from '@/components/RefreshButton';
 import { systemApi } from '@/api/system';
 import { useJobsStore } from '@/stores/jobsStore';
@@ -49,6 +51,12 @@ export default function MixPage() {
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [form] = Form.useForm();
+  // ── AI 自动混排 ──
+  const [autoOpen, setAutoOpen] = useState(false);
+  const [autoForm] = Form.useForm();
+  // 提交后跟踪后台任务：进度条由 SSE 实时更新（jobsStore）
+  const [autoJobId, setAutoJobId] = useState<string | null>(null);
+  const autoJob = useJobsStore((s) => (autoJobId ? s.jobs[autoJobId] : undefined));
   // ── 新建项目·自选片段 ──
   const watchSort = Form.useWatch('sort', form);
   const watchRatio = Form.useWatch('ratio', form);
@@ -150,6 +158,44 @@ export default function MixPage() {
     },
     onError: (e: Error) => message.error(e.message),
   });
+
+  // AI 自动混排：数量 + 选填需求描述，后端 LLM 选歌建项目（含标题/简介/标签）并可自动合成
+  const autoMut = useMutation({
+    mutationFn: (v: { count: number; prompt?: string; ratio: '16:9' | '9:16'; auto_render: boolean }) =>
+      mixApi.autoCreate(v),
+    onSuccess: (res) => {
+      setAutoOpen(false);
+      autoForm.resetFields();
+      setAutoJobId(res.job_id);
+      message.info('AI 正在按需求选歌，完成后自动出现在列表里');
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  // 跟踪自动混排任务：成功/失败时提示并刷新列表（进度展示靠上方 Alert + 顶栏任务徽标）
+  useEffect(() => {
+    if (!autoJob) return;
+    if (autoJob.status === 'success') {
+      const res = autoJob.result as
+        | { name?: string; count?: number; warning?: string; note?: string }
+        | null
+        | undefined;
+      qc.invalidateQueries({ queryKey: ['mix'] });
+      if (res?.warning) {
+        message.warning(`AI 自动混排完成（${res.warning}）`);
+      } else {
+        message.success(`AI 已创建「${res?.name ?? '混排项目'}」（${res?.count ?? '-'} 首），开始合成`);
+      }
+      setAutoJobId(null);
+    } else if (autoJob.status === 'failed' || autoJob.status === 'interrupted' || autoJob.status === 'canceled') {
+      // SSE 事件不带详细 error，拉一次任务详情给用户看原因
+      jobsApi
+        .get(autoJob.id)
+        .then((j) => message.error(`AI 自动混排失败：${j.error?.split('\n')[0] ?? j.message ?? '未知错误'}`))
+        .catch(() => message.error('AI 自动混排失败'));
+      setAutoJobId(null);
+    }
+  }, [autoJob?.status, autoJobId]);
 
   const closeCreateModal = () => {
     setCreateOpen(false);
@@ -271,11 +317,29 @@ export default function MixPage() {
     <div>
       <Space className="page-toolbar">
         <Button type="primary" onClick={() => setCreateOpen(true)}>新建混排项目</Button>
+        <Button
+          type="primary" ghost icon={<RobotOutlined />}
+          loading={autoMut.isPending}
+          onClick={() => setAutoOpen(true)}
+        >
+          AI 自动混排
+        </Button>
         <RefreshButton queryKeys={[['mix']]} />
         <Typography.Text type="secondary">
           把多个片段按规则（风格/歌手/热度筛选 + 排序）编排，拼接成一个长视频，支持转场效果。
         </Typography.Text>
       </Space>
+
+      {(autoJob || autoMut.isPending) && (
+        <Alert
+          type="info" showIcon icon={<RobotOutlined />} style={{ marginBottom: 16 }}
+          message={
+            autoMut.isPending
+              ? 'AI 自动混排：任务提交中…'
+              : `AI 自动混排中：${autoJob?.message ?? '排队中'}（${Math.round((autoJob?.progress ?? 0) * 100)}%）`
+          }
+        />
+      )}
 
       <Table<MixProject>
         rowKey="id"
@@ -523,6 +587,70 @@ export default function MixPage() {
             {watchSort === 'custom'
               ? 'ℹ️ 自选模式：手动挑选片段并拖拽排序，不按热度/随机自动选片，也不受数量上限限制。'
               : 'ℹ️ 仅选取「已就绪」且宽高比匹配的片段。每首歌最多取一个片段。'}
+          </Typography.Text>
+        </Form>
+      </Modal>
+
+      {/* AI 自动混排 */}
+      <Modal
+        title="AI 自动混排"
+        open={autoOpen}
+        onCancel={() => setAutoOpen(false)}
+        onOk={() => autoForm.submit()}
+        confirmLoading={autoMut.isPending}
+        okText="开始"
+        destroyOnClose
+        width={520}
+      >
+        <Form
+          form={autoForm}
+          layout="vertical"
+          initialValues={{ count: 10, ratio: '16:9', auto_render: true }}
+          onFinish={(v) =>
+            autoMut.mutate({
+              count: v.count,
+              prompt: v.prompt?.trim() || undefined,
+              ratio: v.ratio,
+              auto_render: v.auto_render ?? true,
+            })
+          }
+        >
+          <Form.Item
+            name="count"
+            label="要选几首歌"
+            rules={[{ required: true, message: '请填写数量' }]}
+          >
+            <InputNumber min={2} max={100} style={{ width: '100%' }} placeholder="如：10" />
+          </Form.Item>
+          <Form.Item
+            name="prompt"
+            label="需求描述（选填）"
+            extra="留空则由 AI 兼顾风格多样性和热度自由编排"
+          >
+            <Input.TextArea
+              rows={3}
+              maxLength={500}
+              showCount
+              placeholder="想听什么样的歌单？如：适合深夜开车听的日语 city pop，节奏舒缓；或「90 后回忆杀华语金曲」"
+            />
+          </Form.Item>
+          <Form.Item name="ratio" label="输出宽高比">
+            <Select options={[
+              { value: '16:9', label: '16:9 横屏 (1920×1080)' },
+              { value: '9:16', label: '9:16 竖屏 (1080×1920)' },
+            ]} />
+          </Form.Item>
+          <Form.Item
+            name="auto_render"
+            label="选好后自动合成"
+            valuePropName="checked"
+            tooltip="关闭则只创建项目（含 AI 标题/简介/标签），稍后在列表里手动点「生成」"
+          >
+            <Switch checkedChildren="开" unCheckedChildren="关" />
+          </Form.Item>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            ℹ️ AI 会从本地曲库（所选宽高比的已就绪片段）里挑歌并编排顺序，同时生成项目名和发布文案；
+            封面在合成时自动生成。全程 1~3 分钟，可关闭弹窗稍后来看。
           </Typography.Text>
         </Form>
       </Modal>

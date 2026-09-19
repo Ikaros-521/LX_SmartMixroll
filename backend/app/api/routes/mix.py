@@ -7,13 +7,14 @@ from typing import Any, Optional
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import DbSession
 from app.core.config import settings
-from app.models import MixItem, MixProject
-from app.models.job import JOB_RENDER_MIX
+from app.models import Clip, MixItem, MixProject
+from app.models.job import JOB_LLM_AUTO_MIX, JOB_RENDER_MIX
 from app.schemas import MixProjectCreate, Ok
 from app.tasks import task_manager
 
@@ -119,6 +120,38 @@ async def trigger_render(pid: str, session: AsyncSession = Depends(DbSession)) -
     if not p:
         raise HTTPException(404, "项目不存在")
     job_id = await task_manager.submit(JOB_RENDER_MIX, {"project_id": pid})
+    return {"job_id": job_id, "ok": True}
+
+
+class AutoMixCreate(BaseModel):
+    """AI 自动混排参数：数量必填，需求描述选填。"""
+    count: int = Field(10, ge=2, le=100, description="要选的歌曲数量")
+    prompt: Optional[str] = Field(None, max_length=500, description="需求描述（选填）")
+    ratio: str = Field("16:9", pattern="^(16:9|9:16)$")
+    transition: str = Field("xfade", pattern="^(xfade|fade|none)$")
+    transition_duration: float = Field(0.5, ge=0, le=3)
+    auto_render: bool = Field(True, description="选好后自动提交合成任务")
+
+
+@router.post("/auto-create")
+async def auto_create(body: AutoMixCreate, session: AsyncSession = Depends(DbSession)) -> dict:
+    """AI 自动混排：按数量/需求描述让 LLM 选歌，建项目并生成标题/简介/标签。
+
+    后台任务执行（LLM 多次调用 + 可能的合成耗时），进度走现有 SSE 通道。
+    """
+    ready = (
+        await session.execute(
+            select(sa.func.count(Clip.id))
+            .where(Clip.status == "ready")
+            .where(Clip.path.isnot(None))
+            .where(Clip.ratio == body.ratio)
+        )
+    ).scalar() or 0
+    if ready == 0:
+        raise HTTPException(
+            400, f"本地曲库没有 {body.ratio} 的已就绪片段，请先在「曲库」导入歌曲并在「片段」合成"
+        )
+    job_id = await task_manager.submit(JOB_LLM_AUTO_MIX, body.model_dump())
     return {"job_id": job_id, "ok": True}
 
 
