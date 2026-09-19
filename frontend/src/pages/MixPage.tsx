@@ -19,7 +19,7 @@ import {
 } from 'antd';
 import {
   DownloadOutlined, PlayCircleOutlined, EyeOutlined, ShareAltOutlined,
-  FolderOpenOutlined, CopyOutlined,
+  FolderOpenOutlined, CopyOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { mixApi, type PreviewResult, type PreviewItem } from '@/api/mix';
@@ -122,6 +122,34 @@ export default function MixPage() {
       (keys as string[]).map((id) => byId.get(id)).filter((c): c is Clip => !!c)
     );
   };
+
+  // AI 起名：按当前表单规则 dry-run 选片，让 LLM 根据将命中的歌单生成项目名
+  const suggestNameMut = useMutation({
+    mutationFn: async () => {
+      const v = form.getFieldsValue();
+      return mixApi.suggestName({
+        filter: { ratio: v.ratio },
+        sort: v.sort,
+        custom_order: v.sort === 'custom' ? pickedClips.map((c) => c.id) : null,
+        max_count: v.sort === 'custom' ? null : (v.max_count ?? null),
+        transition: v.transition,
+        transition_duration: v.transition_duration,
+      } as Partial<MixRule>);
+    },
+    onSuccess: (res) => {
+      if (!res.name) {
+        message.warning(res.warning || '没有匹配的已就绪片段，无法起名');
+        return;
+      }
+      form.setFieldValue('name', res.name);
+      if (res.warning) {
+        message.warning(`LLM 不可用（${res.warning}），已用随机兜底名`);
+      } else {
+        message.success(`已根据 ${res.count} 首歌生成名称，可手动修改`);
+      }
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
 
   const closeCreateModal = () => {
     setCreateOpen(false);
@@ -381,8 +409,21 @@ export default function MixPage() {
             createMut.mutate({ ...v, custom_order: pickedClips.map((c) => c.id) });
           }}
         >
-          <Form.Item name="name" label="项目名" rules={[{ required: true, message: '请输入项目名' }]}>
-            <Input placeholder="如：热门华语 30 首" />
+          <Form.Item label="项目名" style={{ marginBottom: 16 }}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Form.Item name="name" noStyle rules={[{ required: true, message: '请输入项目名' }]}>
+                <Input placeholder="如：热门华语 30 首，或点右侧 AI 起名" />
+              </Form.Item>
+              <Tooltip title="按当前规则预选片段，让 AI 根据歌单自动起名（随机混排时特别好用）">
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  loading={suggestNameMut.isPending}
+                  onClick={() => suggestNameMut.mutate()}
+                >
+                  AI 起名
+                </Button>
+              </Tooltip>
+            </Space.Compact>
           </Form.Item>
           <Form.Item name="ratio" label="输出宽高比">
             <Select options={[
