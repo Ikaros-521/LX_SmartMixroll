@@ -54,6 +54,12 @@ export const mixApi = {
   previewRule: (rule: Partial<MixRule>) =>
     api.post<PreviewResult>('/mix/preview', rule).then((r) => r.data),
 
+  /** 按规则 dry-run 选片后让 LLM 生成项目名 */
+  suggestName: (rule: Partial<MixRule>) =>
+    api
+      .post<{ name: string; count: number; warning?: string }>('/mix/suggest-name', rule)
+      .then((r) => r.data),
+
   reorder: (id: string, items: { item_id: string; order?: number; transition?: string }[]) =>
     api.patch(`/mix/${id}/items`, items).then((r) => r.data),
 };

@@ -122,6 +122,31 @@ async def trigger_render(pid: str, session: AsyncSession = Depends(DbSession)) -
     return {"job_id": job_id, "ok": True}
 
 
+@router.post("/suggest-name")
+async def suggest_name(body: dict) -> dict:
+    """按规则 dry-run 选片后，用 LLM 生成项目名（不落库）。
+
+    body: 完整 rule（同 MixProject.rule_json 结构），与 /preview 一致，
+    随机排序也用固定 seed，保证起名依据的歌单和预览一致。
+    """
+    from app.db.session import db_session
+    from app.services.mix import MixRule, generate_mix_name, select_clips
+
+    rule = MixRule.from_dict(body or {})
+    async with db_session() as session:
+        selected = await select_clips(session, rule, seed=12345)
+        songs = [
+            {"title": sel.song.title, "artist": sel.song.artist, "style": sel.song.style}
+            for sel in selected
+        ]
+
+    suggestion = await generate_mix_name(songs)
+    out: dict[str, Any] = {"name": suggestion.name, "count": suggestion.count}
+    if suggestion.error:
+        out["warning"] = suggestion.error
+    return out
+
+
 @router.post("/preview")
 async def preview_selection(body: dict) -> dict:
     """dry-run 预览：按规则返回将选中的片段，不实际拼接。
