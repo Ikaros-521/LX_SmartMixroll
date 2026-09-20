@@ -222,6 +222,7 @@ async def search_preview(
         raise HTTPException(500, f"搜索失败: {e}")
 
     # 个人曲库量级小，取必要列全量内存匹配
+    # （排除 source=import 的伴生记录：它们不是可下载的音乐条目）
     rows = (
         await session.execute(
             select(
@@ -232,7 +233,7 @@ async def search_preview(
                 Song.artist,
                 Song.status,
                 Song.audio_path,
-            )
+            ).where(Song.status != "imported")
         )
     ).all()
 

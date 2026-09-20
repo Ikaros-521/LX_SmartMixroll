@@ -361,8 +361,13 @@ export default function SongsPage() {
   });
 
   const statusTag = (s: Song['status'], song?: Song) => {
-    const map: Record<string, string> = { pending: 'default', ready: 'success', error: 'error' };
-    const label = s === 'ready' ? '就绪' : s === 'pending' ? '待下载' : '错误';
+    const map: Record<string, string> = {
+      pending: 'default', ready: 'success', error: 'error', imported: 'cyan',
+    };
+    const labelMap: Record<string, string> = {
+      ready: '就绪', pending: '待下载', error: '错误', imported: '导入',
+    };
+    const label = labelMap[s] ?? s;
     if (s === 'error' && song?.error) {
       return (
         <Tooltip title={song.error} placement="topLeft">

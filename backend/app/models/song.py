@@ -32,6 +32,6 @@ class Song(Base, PKMixin, TimestampMixin):
     lrc_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     lrc_format: Mapped[str | None] = mapped_column(String(16), nullable=True)  # lrc / yrc / null
 
-    # 状态: pending(元数据) / ready(已下载音频+歌词) / error
+    # 状态: pending(元数据) / ready(已下载音频+歌词) / error / imported(本地视频导入的伴生记录，随片段删除)
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -6,7 +6,7 @@ export interface SongLocalMatch {
   title: string;
   artist: string | null;
   source: string;
-  status: 'pending' | 'ready' | 'error';
+  status: 'pending' | 'ready' | 'error' | 'imported';
   has_audio: boolean;
   match: 'exact' | 'title' | 'fuzzy';
 }
@@ -47,7 +47,7 @@ export interface Song {
   audio_path: string | null;
   lrc_path: string | null;
   lrc_format: string | null;
-  status: 'pending' | 'ready' | 'error';
+  status: 'pending' | 'ready' | 'error' | 'imported';
   error: string | null;
   created_at: string | null;
 }
@@ -64,7 +64,7 @@ export interface Wallpaper {
   height: number | null;
   theme: string | null;
   tags: string[];
-  status: 'pending' | 'ready' | 'error';
+  status: 'pending' | 'ready' | 'error' | 'imported';
   error: string | null;
   created_at: string | null;
 }

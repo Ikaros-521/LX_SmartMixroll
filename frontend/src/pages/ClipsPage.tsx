@@ -9,17 +9,29 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Progress,
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
+  Upload,
   App,
 } from 'antd';
-import { DownloadOutlined, PlayCircleOutlined, MergeCellsOutlined, FolderOpenOutlined } from '@ant-design/icons';
+import type { UploadFile } from 'antd';
+import {
+  DownloadOutlined,
+  PlayCircleOutlined,
+  MergeCellsOutlined,
+  FolderOpenOutlined,
+  ImportOutlined,
+  InboxOutlined,
+} from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clipsApi } from '@/api/clips';
+import type { ClipImportResult } from '@/api/clips';
 import { RefreshButton } from '@/components/RefreshButton';
 import { songsApi } from '@/api/songs';
 import { templatesApi } from '@/api/templates';
@@ -47,6 +59,13 @@ export default function ClipsPage() {
   const [previewClip, setPreviewClip] = useState<Clip | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [mixOpen, setMixOpen] = useState(false);
+  // 本地视频导入
+  const [importOpen, setImportOpen] = useState(false);
+  const [importTab, setImportTab] = useState<'upload' | 'path'>('upload');
+  const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([]);
+  const [importArtist, setImportArtist] = useState('');
+  const [importPaths, setImportPaths] = useState('');
+  const [uploadPercent, setUploadPercent] = useState(0);
   const jobs = useJobsStore((s) => s.jobs);
 
   const { data, isLoading } = useQuery({
@@ -147,6 +166,58 @@ export default function ClipsPage() {
     onError: (e: Error) => message.error(e.message),
   });
 
+  // 展示导入结果：成功 N 条 + 跳过原因
+  const showImportResult = (res: ClipImportResult) => {
+    if (res.total > 0) message.success(`成功导入 ${res.total} 个片段`);
+    if (res.skipped.length > 0) {
+      message.warning(
+        res.skipped.map((s) => `${s.filename}：${s.reason}`).join('；'),
+        6,
+      );
+    }
+  };
+
+  const resetImport = () => {
+    setUploadFiles([]);
+    setImportArtist('');
+    setImportPaths('');
+    setUploadPercent(0);
+    setImportOpen(false);
+    qc.invalidateQueries({ queryKey: ['clips'] });
+  };
+
+  const importUploadMut = useMutation({
+    mutationFn: () => {
+      const files = uploadFiles
+        .map((f) => f.originFileObj as File | undefined)
+        .filter((f): f is File => !!f);
+      setUploadPercent(0);
+      return clipsApi.importUpload(files, importArtist || undefined, setUploadPercent);
+    },
+    onSuccess: (res) => {
+      showImportResult(res);
+      resetImport();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const importLocalMut = useMutation({
+    mutationFn: () => {
+      const paths = importPaths
+        .split(/\r?\n/)
+        .map((p) => p.trim().replace(/^["']|["']$/g, ''))
+        .filter(Boolean);
+      return clipsApi.importLocal(paths, importArtist || undefined);
+    },
+    onSuccess: (res) => {
+      showImportResult(res);
+      resetImport();
+    },
+    onError: (e: Error) => message.error(e.message),
+  });
+
+  const importPending = importUploadMut.isPending || importLocalMut.isPending;
+
   // 选中片段的 ratio 一致性检查（混排要求所有片段宽高比一致）
   // 从缓存按勾选顺序取，保证搜索/翻页后校验依然有效
   const selectedClips = selectedIds
@@ -222,6 +293,9 @@ export default function ClipsPage() {
           onChange={(v) => { setRatio(v); setPage(1); }}
         />
         <Button type="primary" onClick={() => setRenderOpen(true)}>合成单首</Button>
+        <Button icon={<ImportOutlined />} onClick={() => { setImportOpen(true); setImportTab('upload'); }}>
+          导入本地视频
+        </Button>
         <RefreshButton queryKeys={[['clips']]} />
         <Popconfirm
           title={`确认删除选中的 ${selectedIds.length} 个片段？`}
@@ -467,6 +541,108 @@ export default function ClipsPage() {
             创建后可在「混排」页点击「生成」合成视频，再「一键生成」发布信息和封面。
           </Typography.Text>
         </Form>
+      </Modal>
+
+      {/* 导入本地视频：拖拽上传 / 路径导入 两个 Tab */}
+      <Modal
+        title="导入本地视频为片段"
+        open={importOpen}
+        onCancel={() => !importPending && setImportOpen(false)}
+        onOk={() => (importTab === 'upload' ? importUploadMut.mutate() : importLocalMut.mutate())}
+        confirmLoading={importPending}
+        okText={importTab === 'upload' ? '上传导入' : '导入'}
+        okButtonProps={{
+          disabled:
+            importTab === 'upload'
+              ? uploadFiles.length === 0
+              : !importPaths.trim(),
+        }}
+        width={560}
+        destroyOnClose
+      >
+        <Tabs
+          activeKey={importTab}
+          onChange={(k) => setImportTab(k as 'upload' | 'path')}
+          items={[
+            {
+              key: 'upload',
+              label: '拖拽上传（多文件）',
+              children: (
+                <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                  <Upload.Dragger
+                    multiple
+                    fileList={uploadFiles}
+                    beforeUpload={() => false /* 阻止自动上传，由确认按钮触发 */}
+                    onChange={({ fileList: fl }) => setUploadFiles(fl)}
+                    onRemove={(f) => {
+                      setUploadFiles((prev) => prev.filter((i) => i.uid !== f.uid));
+                    }}
+                    accept=".mp4,.mkv,.mov,.webm,.avi,.m4v,.flv"
+                  >
+                    <p className="ant-upload-drag-icon">
+                      <InboxOutlined />
+                    </p>
+                    <p className="ant-upload-text">点击或拖拽视频到此区域上传</p>
+                    <p className="ant-upload-hint">
+                      支持多文件批量导入，mp4 / mkv / mov / webm 等常见格式
+                    </p>
+                  </Upload.Dragger>
+                  {importUploadMut.isPending && uploadPercent > 0 && uploadPercent < 100 && (
+                    <Progress percent={uploadPercent} size="small" />
+                  )}
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      歌手署名（可空，应用于本次导入的全部片段）
+                    </Typography.Text>
+                    <Input
+                      placeholder="如 VTuber 名 / 频道名"
+                      value={importArtist}
+                      onChange={(e) => setImportArtist(e.target.value)}
+                    />
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    ℹ️ 视频将以「就绪」状态直接进入片段列表（片段名取文件名），
+                    宽高比按分辨率自动识别，可直接预览、下载或加入混排；
+                    文件会复制到 data/clips。
+                  </Typography.Text>
+                </Space>
+              ),
+            },
+            {
+              key: 'path',
+              label: '路径导入',
+              children: (
+                <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      视频路径（每行一个，支持批量）
+                    </Typography.Text>
+                    <Input.TextArea
+                      rows={4}
+                      placeholder={'完整路径，如 D:/videos/live1.mp4\nD:/videos/live2.mp4'}
+                      value={importPaths}
+                      onChange={(e) => setImportPaths(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      歌手署名（可空，应用于本次导入的全部片段）
+                    </Typography.Text>
+                    <Input
+                      placeholder="如 VTuber 名 / 频道名"
+                      value={importArtist}
+                      onChange={(e) => setImportArtist(e.target.value)}
+                    />
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    ℹ️ 适用于后端服务可直接访问的文件（复制到 data/clips，不动源文件）。
+                    大文件建议用此方式，免去上传等待。
+                  </Typography.Text>
+                </Space>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       {/* 预览抽屉 */}

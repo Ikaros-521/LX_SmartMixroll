@@ -54,4 +54,34 @@ export const clipsApi = {
         ok: boolean;
       }>('/clips/render-batch', data)
       .then((r) => r.data),
+
+  /** 批量上传本地视频导入为片段（拖拽用）。 */
+  importUpload: (files: File[], artist?: string, onProgress?: (percent: number) => void) => {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
+    if (artist) form.append('artist', artist);
+    return api
+      .post<ClipImportResult>('/clips/import-upload', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) => {
+          if (onProgress && e.total) {
+            onProgress(Math.round((e.loaded * 100) / e.total));
+          }
+        },
+      })
+      .then((r) => r.data);
+  },
+
+  /** 从服务端可访问的本地路径导入视频（免上传，复制进素材目录）。 */
+  importLocal: (file_paths: string[], artist?: string) =>
+    api
+      .post<ClipImportResult>('/clips/import-local', { file_paths, artist })
+      .then((r) => r.data),
 };
+
+export interface ClipImportResult {
+  created: Clip[];
+  skipped: { filename: string; reason: string }[];
+  total: number;
+  ok: boolean;
+}
