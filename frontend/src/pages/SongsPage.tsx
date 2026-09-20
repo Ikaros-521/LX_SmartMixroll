@@ -476,6 +476,9 @@ export default function SongsPage() {
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items}
+        // 其余列均为固定宽度；空间不足时标题列（唯一弹性列）会被挤成 0，
+        // 设最小总宽让窄窗口出现横向滚动而不是丢失歌名
+        scroll={{ x: 1330 }}
         rowSelection={{
           selectedRowKeys: selectedSongIds,
           onChange: (keys) => setSelectedSongIds(keys as string[]),
