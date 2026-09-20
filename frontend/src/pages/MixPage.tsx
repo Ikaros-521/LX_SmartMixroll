@@ -605,7 +605,7 @@ export default function MixPage() {
         <Form
           form={autoForm}
           layout="vertical"
-          initialValues={{ count: 10, ratio: '16:9', auto_render: true }}
+          initialValues={{ count: 9, ratio: '16:9', auto_render: true }}
           onFinish={(v) =>
             autoMut.mutate({
               count: v.count,
@@ -620,7 +620,7 @@ export default function MixPage() {
             label="要选几首歌"
             rules={[{ required: true, message: '请填写数量' }]}
           >
-            <InputNumber min={2} max={100} style={{ width: '100%' }} placeholder="如：10" />
+            <InputNumber min={2} max={100} style={{ width: '100%' }} placeholder="如：9" />
           </Form.Item>
           <Form.Item
             name="prompt"
