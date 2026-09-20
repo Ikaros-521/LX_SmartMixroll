@@ -124,11 +124,14 @@ def _draw_runs_with_outline(
     fill: tuple[int, int, int] = (255, 255, 255),
     outline: tuple[int, int, int] = (0, 0, 0),
     outline_width: int = 4,
+    bold_width: int = 0,
 ) -> None:
     """居中绘制带描边的分段文字（八方向描边 + 逐段从左到右拼接）。
 
     每段可能来自不同字体（中日混合字形回退），水平坐标按各段实测宽度
     顺序拼接，垂直用 anchor="lm" 对齐中线。
+    bold_width > 0 时主文字用同色 stroke 加粗（字体无粗体字重的伪粗方案），
+    黑色外描边同步扩张，保证白色字形外的黑边不被吞掉。
     """
     if not sized_runs:
         return
@@ -145,12 +148,16 @@ def _draw_runs_with_outline(
             draw.text(
                 (x + dx * outline_width, cy + dy * outline_width),
                 seg, font=font, fill=outline, anchor="lm",
+                stroke_width=bold_width, stroke_fill=outline,
             )
             x += w
-    # 主文字
+    # 主文字（同色 stroke → 视觉加粗）
     x = x0
     for seg, font, w in sized_runs:
-        draw.text((x, cy), seg, font=font, fill=fill, anchor="lm")
+        draw.text(
+            (x, cy), seg, font=font, fill=fill, anchor="lm",
+            stroke_width=bold_width, stroke_fill=fill,
+        )
         x += w
 
 
@@ -242,7 +249,7 @@ def _paste_cell(
     cropped = resized.crop((left, top, left + cw, top + ch))
     canvas.paste(cropped, (x0, y0))
 
-    # 画歌名：字号约占格子高度 25%，限宽 85%（中日混合字形逐段回退）
+    # 画歌名：字号约占格子高度 45%，限宽 90%（中日混合字形逐段回退）
     title = _truncate(title)
     if not title:
         return
@@ -250,9 +257,12 @@ def _paste_cell(
     cy = y0 + ch // 2
     draw = ImageDraw.Draw(canvas)
     sized_runs = _fit_runs_font(
-        draw, title, int(cw * 0.85), int(ch * 0.28), max_size=max(24, ch // 3)
+        draw, title, int(cw * 0.9), int(ch * 0.5), max_size=max(24, ch // 2)
     )
-    _draw_runs_with_outline(draw, (cx, cy), sized_runs)
+    _draw_runs_with_outline(
+        draw, (cx, cy), sized_runs,
+        outline_width=6, bold_width=2,
+    )
 
 
 def _build_cover(
@@ -311,7 +321,8 @@ def _build_cover(
                     )
                     _draw_runs_with_outline(
                         draw, (cx, cy), sized_runs,
-                        fill=(200, 200, 200), outline=(0, 0, 0), outline_width=2,
+                        fill=(200, 200, 200), outline=(0, 0, 0), outline_width=3,
+                        bold_width=1,
                     )
             idx += 1
 
