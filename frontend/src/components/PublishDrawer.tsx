@@ -3,6 +3,7 @@ import {
   Button,
   Drawer,
   Input,
+  Segmented,
   Select,
   Space,
   Tag,
@@ -65,14 +66,17 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [tagsText, setTagsText] = useState('');
+  // 封面每格文字模式：歌名+歌手（默认）/ 仅歌名
+  const [labelMode, setLabelMode] = useState<'title_artist' | 'title'>('title_artist');
 
   useEffect(() => {
     if (project) {
       setTitle(project.publish_title ?? '');
       setDescription(project.publish_description ?? '');
       setTagsText((project.publish_tags ?? []).join(', '));
+      setLabelMode(project.cover_label_mode === 'title' ? 'title' : 'title_artist');
     }
-  }, [project?.id, project?.publish_title, project?.publish_description, project?.publish_tags]);
+  }, [project?.id, project?.publish_title, project?.publish_description, project?.publish_tags, project?.cover_label_mode]);
 
   // 监听 job 状态：成功/失败时提示并清追踪
   const infoJob = infoJobId ? jobs[infoJobId] : undefined;
@@ -113,7 +117,7 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
   });
 
   const genCoverMut = useMutation({
-    mutationFn: (pid: string) => publishApi.generateCover(pid),
+    mutationFn: (pid: string) => publishApi.generateCover(pid, labelMode),
     onSuccess: (res) => {
       setCoverJobId(res.job_id);
       message.loading({ content: '正在生成封面…', key: 'gen-cover', duration: 1 });
@@ -251,18 +255,31 @@ export default function PublishDrawer({ projectId, onClose }: PublishDrawerProps
           {/* 封面区 */}
           <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Typography.Text strong>🎨 封面图</Typography.Text>
-            <Tooltip title="截取每个片段画面，拼成 9宫格/4宫格，每格居中打歌名（生成横屏、竖屏、4:3三版）">
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                icon={<PictureOutlined />}
-                loading={genCoverMut.isPending || coverBusy}
-                onClick={() => genCoverMut.mutate(project.id)}
-              >
-                一键生成封面
-              </Button>
-            </Tooltip>
+            <Space size={8}>
+              <Tooltip title="每格文字：歌名+歌手（歌手为小字第二行）/ 仅歌名">
+                <Segmented
+                  size="small"
+                  value={labelMode}
+                  onChange={(v) => setLabelMode(v as 'title_artist' | 'title')}
+                  options={[
+                    { label: '歌名+歌手', value: 'title_artist' },
+                    { label: '仅歌名', value: 'title' },
+                  ]}
+                />
+              </Tooltip>
+              <Tooltip title="截取每个片段画面，拼成 9宫格/4宫格并打上歌名（生成横屏、竖屏、4:3三版）">
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<PictureOutlined />}
+                  loading={genCoverMut.isPending || coverBusy}
+                  onClick={() => genCoverMut.mutate(project.id)}
+                >
+                  一键生成封面
+                </Button>
+              </Tooltip>
+            </Space>
           </div>
           {coverBusy && coverJob && (
             <Progress percent={Math.round((coverJob.progress ?? 0) * 100)} size="small" status="active"

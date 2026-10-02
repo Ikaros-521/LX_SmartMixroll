@@ -17,9 +17,9 @@ export const publishApi = {
   generateInfo: (pid: string) =>
     api.post<PublishInfoResult>(`/mix/${pid}/publish-info`).then((r) => r.data),
 
-  /** 一键生成横屏/竖屏封面（异步任务，返回 job_id） */
-  generateCover: (pid: string) =>
-    api.post<PublishInfoResult>(`/mix/${pid}/cover`).then((r) => r.data),
+  /** 一键生成横屏/竖屏封面（异步任务，返回 job_id）；labelMode: title_artist(歌名+歌手)/title(仅歌名) */
+  generateCover: (pid: string, labelMode?: 'title_artist' | 'title') =>
+    api.post<PublishInfoResult>(`/mix/${pid}/cover`, { label_mode: labelMode }).then((r) => r.data),
 
   /** 手动编辑发布信息（直接落库） */
   updatePublish: (pid: string, data: { title?: string; description?: string; tags?: string[] }) =>

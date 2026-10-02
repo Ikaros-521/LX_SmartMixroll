@@ -36,6 +36,8 @@ class MixProject(Base, PKMixin, TimestampMixin):
     cover_landscape_path: Mapped[str | None] = mapped_column(String(512), nullable=True)  # 横屏(B站)
     cover_portrait_path: Mapped[str | None] = mapped_column(String(512), nullable=True)   # 竖屏(抖音)
     cover_ratio_4_3_path: Mapped[str | None] = mapped_column(String(512), nullable=True)  # 4:3(B站首页)
+    # 封面每格文字模式: title_artist(歌名+歌手, 默认) / title(仅歌名)
+    cover_label_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     items = relationship(
         "MixItem", back_populates="project", cascade="all, delete-orphan",

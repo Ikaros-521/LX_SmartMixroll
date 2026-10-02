@@ -184,6 +184,7 @@ export interface MixProject {
   cover_portrait_local_path?: string | null;
   cover_ratio_4_3_path?: string | null;  // 4:3封面（B站首页）
   cover_ratio_4_3_local_path?: string | null;
+  cover_label_mode?: 'title_artist' | 'title' | null;  // 封面每格文字模式，默认歌名+歌手
   created_at: string | null;
   items?: MixItem[];
 }

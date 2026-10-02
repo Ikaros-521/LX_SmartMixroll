@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import DbSession
 from app.models import MixProject
 from app.models.job import JOB_GENERATE_COVER, JOB_GENERATE_PUBLISH_INFO
+from app.services.publish.cover_builder import COVER_LABEL_MODES
 from app.tasks import task_manager
 
 router = APIRouter(prefix="/mix", tags=["publish"])
@@ -26,6 +27,13 @@ class PublishInfoUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=256)
     description: Optional[str] = Field(None, max_length=2000)
     tags: Optional[list[str]] = Field(None, max_length=20)
+
+
+class CoverTriggerBody(BaseModel):
+    """生成封面的可选参数。"""
+    label_mode: Optional[str] = Field(
+        None, description='封面每格文字模式: "title_artist"(歌名+歌手,默认) / "title"(仅歌名)'
+    )
 
 
 @router.post("/{pid}/publish-info")
@@ -39,11 +47,23 @@ async def trigger_publish_info(pid: str, session: AsyncSession = Depends(DbSessi
 
 
 @router.post("/{pid}/cover")
-async def trigger_cover(pid: str, session: AsyncSession = Depends(DbSession)) -> dict:
-    """一键生成横屏/竖屏封面（异步任务）。"""
+async def trigger_cover(
+    pid: str,
+    body: Optional[CoverTriggerBody] = None,
+    session: AsyncSession = Depends(DbSession),
+) -> dict:
+    """一键生成横屏/竖屏/4:3 封面（异步任务）。
+
+    body.label_mode 可选：传了就持久化到项目（后续重新生成、渲染片头沿用）。
+    """
     p = await session.get(MixProject, pid)
     if not p:
         raise HTTPException(404, "项目不存在")
+    if body and body.label_mode:
+        if body.label_mode not in COVER_LABEL_MODES:
+            raise HTTPException(400, f"无效的封面文字模式: {body.label_mode}")
+        p.cover_label_mode = body.label_mode
+        await session.commit()
     job_id = await task_manager.submit(JOB_GENERATE_COVER, {"project_id": pid})
     return {"job_id": job_id, "ok": True}
 

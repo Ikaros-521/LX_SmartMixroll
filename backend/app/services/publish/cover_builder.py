@@ -3,7 +3,9 @@
 流程：
   1. 用 ffmpeg 截每个 clip 的第 1 秒一帧（避开纯黑淡入帧）→ 临时 jpg
   2. 按片段数量选固定网格排版（横屏 / 竖屏 / 4:3 各一套）
-  3. Pillow 逐格 scale+crop 填满，再在每格居中画歌名（飞花宋体大字 + 描边阴影）
+  3. Pillow 逐格 scale+crop 填满，再在每格画文字（飞花宋体 + 描边阴影）：
+     label_mode="title_artist"（默认）画两行——歌名大字在上、歌手小字在下；
+     label_mode="title" 只画歌名单行。
   4. 同时产出横屏(1920×1080, B站)、竖屏(1080×1920, 抖音)、4:3(1440×1080, B站首页)三个版本
 
 网格排版表按「固定数量固定排版」约定，不在表内的数量向上取最近网格，
@@ -54,6 +56,10 @@ GRID_4_3: dict[int, tuple[int, int]] = {
 
 # 取帧时间点（秒）。用 1 秒而非 0，避开纯黑淡入帧
 SHOT_AT_SEC = 1.0
+
+# 每格文字模式：title_artist = 歌名+歌手（默认，歌手小字第二行）；title = 仅歌名
+COVER_LABEL_MODES = ("title_artist", "title")
+DEFAULT_LABEL_MODE = "title_artist"
 
 BG_COLOR = (18, 18, 22)        # 空格背景色（深灰）
 GAP = 6                         # 格子之间间隙像素
@@ -224,13 +230,28 @@ def _truncate(text: str, max_chars: int = 8) -> str:
     return text[:max_chars] + "…"
 
 
+def _runs_line_height(draw: ImageDraw.ImageDraw, sized_runs: list) -> int:
+    """取分段文字的实际最大墨高（textbbox 高度），用于多行排版。"""
+    h = 0
+    for seg, font, _w in sized_runs:
+        bbox = draw.textbbox((0, 0), seg, font=font)
+        h = max(h, bbox[3] - bbox[1])
+    return h
+
+
 def _paste_cell(
     canvas: Image.Image,
     photo: Image.Image,
     cell_box: tuple[int, int, int, int],   # (x0, y0, x1, y1)
     title: str,
+    artist: str = "",
+    label_mode: str = DEFAULT_LABEL_MODE,
 ) -> None:
-    """把一张截图 scale+crop 填进 cell_box，再画歌名（按歌名语言选字体）。"""
+    """把一张截图 scale+crop 填进 cell_box，再画歌名/歌手（按文字语言选字体）。
+
+    label_mode="title_artist" 且有歌手时画两行：歌名大字在上、歌手小字在下，
+    两行整体垂直居中；否则只画歌名单行（与旧版一致）。
+    """
     x0, y0, x1, y1 = cell_box
     cw, ch = x1 - x0, y1 - y0
     if cw <= 1 or ch <= 1:
@@ -249,15 +270,40 @@ def _paste_cell(
     cropped = resized.crop((left, top, left + cw, top + ch))
     canvas.paste(cropped, (x0, y0))
 
-    # 画歌名：字号约占格子高度 45%，限宽 90%（中日混合字形逐段回退）
     title = _truncate(title)
-    if not title:
+    artist = _truncate(artist, 10)
+    if not title and not artist:
         return
     cx = x0 + cw // 2
     cy = y0 + ch // 2
     draw = ImageDraw.Draw(canvas)
+
+    if label_mode == "title_artist" and artist and title:
+        # 两行：歌名（大字）+ 歌手（小字），整体垂直居中
+        t_runs = _fit_runs_font(
+            draw, title, int(cw * 0.9), int(ch * 0.4), max_size=max(24, int(ch * 0.4))
+        )
+        a_runs = _fit_runs_font(
+            draw, artist, int(cw * 0.62), int(ch * 0.16), max_size=max(14, int(ch * 0.16))
+        )
+        t_h = _runs_line_height(draw, t_runs)
+        a_h = _runs_line_height(draw, a_runs)
+        gap = max(2, int(ch * 0.02))
+        top_y = cy - (t_h + gap + a_h) / 2
+        _draw_runs_with_outline(
+            draw, (cx, top_y + t_h / 2), t_runs,
+            outline_width=6, bold_width=2,
+        )
+        _draw_runs_with_outline(
+            draw, (cx, top_y + t_h + gap + a_h / 2), a_runs,
+            fill=(230, 230, 230), outline_width=4, bold_width=0,
+        )
+        return
+
+    # 单行：仅歌名（title 模式，或没有歌手信息时兜底）
+    main = title or artist
     sized_runs = _fit_runs_font(
-        draw, title, int(cw * 0.9), int(ch * 0.5), max_size=max(24, ch // 2)
+        draw, main, int(cw * 0.9), int(ch * 0.5), max_size=max(24, ch // 2)
     )
     _draw_runs_with_outline(
         draw, (cx, cy), sized_runs,
@@ -268,9 +314,11 @@ def _paste_cell(
 def _build_cover(
     shots: list[Path],
     titles: list[str],
+    artists: list[str],
     orientation: str,
     project_name: str,
     out_path: Path,
+    label_mode: str = DEFAULT_LABEL_MODE,
 ) -> None:
     """用 Pillow 合成单张封面（同步实现，放 to_thread 里跑）。"""
     if orientation == "landscape":
@@ -307,7 +355,12 @@ def _build_cover(
                 except Exception as e:  # noqa: BLE001
                     logger.warning("打开截图失败 %s: %s", shots[idx], e)
                     photo = Image.new("RGB", (cell_w, cell_h), BG_COLOR)
-                _paste_cell(canvas, photo, cell_box, titles[idx] if idx < len(titles) else "")
+                _paste_cell(
+                    canvas, photo, cell_box,
+                    titles[idx] if idx < len(titles) else "",
+                    artists[idx] if idx < len(artists) else "",
+                    label_mode,
+                )
             else:
                 # 空格：深色背景 + 项目名（小字居中）
                 draw = ImageDraw.Draw(canvas)
@@ -337,13 +390,18 @@ async def generate_covers(
     clips: list[Clip],
     *,
     on_progress=None,
+    label_mode: Optional[str] = None,
 ) -> CoverResult:
     """为一个混排项目生成横屏 + 竖屏 + 4:3 三版封面。
 
-    project: 用来取 name
+    project: 用来取 name 和封面文字模式（cover_label_mode）
     clips:   选中的 Clip 列表（需带 song 关系）
     on_progress: (p: 0~1, msg) 回调
+    label_mode: "title_artist"/"title"，不传则用 project.cover_label_mode，再兜底默认
     """
+    if label_mode not in COVER_LABEL_MODES:
+        label_mode = getattr(project, "cover_label_mode", None) or DEFAULT_LABEL_MODE
+
     n = len(clips)
     if n == 0:
         return CoverResult(False, error="没有可用片段，无法生成封面")
@@ -373,17 +431,19 @@ async def generate_covers(
     await _report(on_progress, 0.5, "画面截取完成，开始拼图")
 
     # 过滤掉截图失败的，保持标题与截图对齐
-    pairs: list[tuple[Path, str]] = []
+    pairs: list[tuple[Path, str, str]] = []
     for i, clip in enumerate(clips):
         if shots[i] is not None:
             title = clip.song.title if clip.song else "未知歌曲"
-            pairs.append((shots[i], title))  # type: ignore[arg-type]
+            artist = (clip.song.artist or "") if clip.song else ""
+            pairs.append((shots[i], title, artist))  # type: ignore[arg-type]
 
     if not pairs:
         return CoverResult(False, error="所有片段截图失败，无法生成封面")
 
-    used_shots = [p for p, _ in pairs]
-    used_titles = [t for _, t in pairs]
+    used_shots = [p for p, _, _ in pairs]
+    used_titles = [t for _, t, _ in pairs]
+    used_artists = [a for _, _, a in pairs]
 
     # 2. 合成三版封面（Pillow CPU 密集 → to_thread）
     uid = uuid.uuid4().hex[:6]
@@ -394,15 +454,18 @@ async def generate_covers(
 
     try:
         await asyncio.to_thread(
-            _build_cover, used_shots, used_titles, "landscape", project.name or "", landscape_path,
+            _build_cover, used_shots, used_titles, used_artists,
+            "landscape", project.name or "", landscape_path, label_mode,
         )
         await _report(on_progress, 0.70, "横屏封面完成")
         await asyncio.to_thread(
-            _build_cover, used_shots, used_titles, "portrait", project.name or "", portrait_path,
+            _build_cover, used_shots, used_titles, used_artists,
+            "portrait", project.name or "", portrait_path, label_mode,
         )
         await _report(on_progress, 0.85, "竖屏封面完成")
         await asyncio.to_thread(
-            _build_cover, used_shots, used_titles, "ratio_4_3", project.name or "", ratio_4_3_path,
+            _build_cover, used_shots, used_titles, used_artists,
+            "ratio_4_3", project.name or "", ratio_4_3_path, label_mode,
         )
         await _report(on_progress, 0.95, "4:3封面完成")
     except Exception as e:  # noqa: BLE001
